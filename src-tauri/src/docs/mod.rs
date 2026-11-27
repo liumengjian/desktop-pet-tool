@@ -2,8 +2,8 @@
 //
 // 设计约束（用户拍板）：
 //   - 单文件硬上限 2GB；PDF 超过阈值走流式重写，不整份载入内存；
-//   - 除「PDF→DOCX」外全部能力由本软件纯 Rust 实现，不调用本机 Office / WPS /
-//     LibreOffice / Ghostscript；PDF→DOCX 优先用随包 embeddable Python + pdf2docx
+//   - Word→PDF 使用首次从 COS 下载并缓存的独立 LibreOffice 排版引擎，不调用本机
+//     Office/WPS；PDF→DOCX 优先用随包 embeddable Python + pdf2docx
 //     sidecar（binaries/pdfconv），sidecar 缺失 / 失败时回退本目录自研精简链路；
 //   - 输出统一落到「临时文件夹」（与文档复制下载的产物同目录），完成后前端引导打开。
 
@@ -25,6 +25,9 @@ pub mod pdf_text;
 pub mod pdf_write;
 pub mod text_ops;
 pub mod to_pdf;
+pub mod word_pdf;
+pub mod word_pdf_process;
+pub mod word_runtime;
 pub mod zip_min;
 
 use serde::{Deserialize, Serialize};
@@ -554,6 +557,9 @@ fn run_job(app: &AppHandle, job: &JobRequest, outdir: &Path) -> Result<DonePaylo
                 pdf_write::images_to_pdf(&[src.to_path_buf()], &dst, &cancelled)
             }
             ("convert", "image") => image_ops::convert(src, &dst, &target, &cancelled),
+            ("convert", "word") if target == "pdf" => {
+                word_pdf::convert(app, src, &dst, &cancelled, &progress)
+            }
             ("convert", "word") if ext_of(src) == "doc" => {
                 doc_binary::convert(src, &dst, &target, &cancelled)
             }
@@ -561,7 +567,6 @@ fn run_job(app: &AppHandle, job: &JobRequest, outdir: &Path) -> Result<DonePaylo
                 "txt" => text_ops::docx_to_txt(src, &dst, &cancelled),
                 "html" => text_ops::docx_to_html(src, &dst, &cancelled),
                 "md" => text_ops::docx_to_md(src, &dst, &cancelled),
-                "pdf" => to_pdf::convert("word", src, &dst, &cancelled).map(|_| ()),
                 _ => Err(format!("{} → {}: {}", "docx", target, tr("暂不支持", "not supported"))),
             },
             ("convert", "sheet") => match target.as_str() {

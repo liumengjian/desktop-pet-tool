@@ -1,0 +1,65 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const source = fs.readFileSync('ui/snip.html','utf8').match(/<script>([\s\S]*?)<\/script>/)[1];
+const events = {}, calls = [], elements = {};
+let nextPayload = null, language = 'zh';
+const screenshot = {image:'data:',x:-100,y:0,w:2000,h:1600};
+const settle = () => new Promise(resolve => setTimeout(resolve, 10));
+function element(id) { return elements[id] ||= {style:{},dataset:{},offsetWidth:280,offsetHeight:45,textContent:'',contains(target){return target===this||target.parent===this;},querySelectorAll(){return [];},addEventListener(type,fn){events[id+':'+type]=fn;},removeAttribute(name){delete this[name];},decode:async()=>{},setPointerCapture(){},hasPointerCapture(){return true;},releasePointerCapture(){}}; }
+const context = vm.createContext({console,setTimeout,requestAnimationFrame:()=>1,window:{innerWidth:1000,innerHeight:800,I18N:{t:key=>key,setLang:lang=>{language=lang;}},__TAURI__:{event:{listen:async(name,fn)=>{events[name]=fn;return ()=>{};}},core:{invoke:async(name,args)=>{calls.push([name,args]);if(name==='note_get_snip')return nextPayload;if(name==='config_get')return {lang:'en'};}}},addEventListener(type,fn){events['window:'+type]=fn;}},document:{getElementById:element,body:element('body'),addEventListener(type,fn){events[type]=fn;}}});
+vm.runInContext(source,context);
+const run = code=>vm.runInContext(code,context);
+const fire = (name,x,y,extra={})=>events[name]({clientX:x,clientY:y,button:0,pointerId:1,target:element('bg'),preventDefault(){},...extra});
+(async()=>{
+ await settle();
+ assert(!calls.some(([name])=>name==='note_snip_ready'),'prewarmed None must stay hidden');
+ assert.equal(run('ready'),false);
+ nextPayload=screenshot;await events['snip-refresh']();
+ assert(calls.some(([name])=>name==='note_snip_ready'),'refresh must show decoded screenshot');
+ assert.equal(language,'en');
+ assert.equal(run('ready'),true);
+ fire('pointerdown',400,300);fire('pointermove',100,80);fire('pointerup',100,80);
+ assert.equal(run('JSON.stringify(selection)'),JSON.stringify({x:100,y:80,w:300,h:220}));
+ assert(!calls.some(([name])=>name==='note_confirm'),'release must show toolbar without committing');
+ assert.equal(run('JSON.stringify(physicalRect(selection))'),JSON.stringify({x:100,y:160,w:600,h:440}));
+ fire('pointerdown',150,100,{target:element('selection')});fire('pointermove',2000,2000);fire('pointerup',2000,2000);
+ assert.equal(run('selection.x'),700);assert.equal(run('selection.y'),580);
+ const handle={dataset:{edge:'nw'},parent:element('selection')};
+ fire('pointerdown',700,580,{target:handle});fire('pointermove',1000,800);fire('pointerup',1000,800);
+ assert.equal(run('selection'),null,'collapsed selection must reset');
+ fire('pointerdown',10,10);fire('pointermove',100,100);fire('contextmenu',100,100,{button:2});fire('pointerup',100,100);
+ assert.equal(run('gesture'),null);assert.equal(run('selection'),null);
+ assert(!calls.some(([name])=>name==='note_confirm'),'right click must never submit');
+ fire('contextmenu',0,0,{button:2});assert(calls.some(([name])=>name==='note_cancel'));
+ assert.equal(run('payload'),null);assert.equal(element('bg').src,undefined);
+ run('busy=true;selection={x:1,y:1,w:9,h:9}');
+ await events['snip-refresh']();
+ assert.equal(run('busy'),false);assert.equal(run('selection'),null);assert.equal(run('ready'),true);
+ for(const edge of ['nw','n','ne','e','se','s','sw','w']) {
+   run('selection={x:100,y:100,w:200,h:200}');
+   fire('pointerdown',100,100,{target:{dataset:{edge},parent:element('selection')}});
+   fire('pointerup',120,130);
+   const rect=JSON.parse(run('JSON.stringify(selection)'));
+   assert.equal(rect.x,edge.includes('w')?120:100,edge+' x');
+   assert.equal(rect.y,edge.includes('n')?130:100,edge+' y');
+   assert.equal(rect.w,edge.includes('w')?180:edge.includes('e')?220:200,edge+' width');
+   assert.equal(rect.h,edge.includes('n')?170:edge.includes('s')?230:200,edge+' height');
+ }
+ run('selection=null');
+ fire('pointerdown',20,20);fire('pointerup',200,100);events.keydown({key:'Enter',preventDefault(){}});
+ await settle();assert.equal(calls.filter(([name])=>name==='note_confirm').length,1);
+ assert.equal(run('payload'),null);assert.equal(run('selection'),null);assert.equal(run('ready'),false);
+ await events['snip-refresh']();assert.equal(run('busy'),false);assert.equal(run('ready'),true);
+ // An older decode must never replace the newest session or its selection.
+ let finishDecode;
+ element('bg').decode=()=>new Promise(resolve=>{finishDecode=resolve;});
+ const stale=events['snip-refresh']();await settle();
+ element('bg').decode=async()=>{};
+ await events['snip-refresh']();
+ fire('pointerdown',10,10);fire('pointerup',100,100);
+ const newestSelection=run('JSON.stringify(selection)');
+ finishDecode();await stale;
+ assert.equal(run('JSON.stringify(selection)'),newestSelection);
+ console.log('Screenshot UI behavior tests passed');
+})().catch(error=>{console.error(error);process.exitCode=1;});

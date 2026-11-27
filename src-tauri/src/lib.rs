@@ -24,7 +24,8 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, SYSTEM_METRICS_INDEX,
+    GetCursorPos, GetSystemMetrics, SystemParametersInfoW, SYSTEM_METRICS_INDEX,
+    SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, SPI_GETMENUSHOWDELAY, SPI_SETMENUSHOWDELAY,
 };
 
 const DRAG_DEAD_ZONE: i32 = 6;
@@ -35,10 +36,14 @@ const SETTINGS_W: f64 = 540.0;
 const SETTINGS_H: f64 = 412.0;
 /// 主窗口逻辑尺寸。窗口本身透明且用 SetWindowRgn 裁出可见区域，
 /// 尺寸给足是为了让文档气泡（列表 / 按钮 / 结果）有足够的可视空间。
-const MAIN_W: f64 = 420.0;
+const MAIN_W: f64 = 500.0;
 const MAIN_H: f64 = 620.0;
 
+mod album;
+mod idcard;
+mod note;
 mod cleanup;
+mod display;
 mod docs;
 mod drop_target;
 mod face;
@@ -65,10 +70,35 @@ struct Config {
     /// 左键点悬浮主体时会再次打开它；空串表示还没用过任何工具。
     #[serde(default)]
     last_tool: String,
+    /// 图片排版上次选用的布局：每页列数 / 行数 / 排列方向。
+    #[serde(default = "default_album_cols")]
+    album_cols: usize,
+    #[serde(default = "default_album_rows")]
+    album_rows: usize,
+    #[serde(default = "default_album_dir")]
+    album_dir: String,
+    /// 桌面便签全局快捷键，形如 ["Ctrl","Shift","K"]；空数组表示未设置。
+    #[serde(default)]
+    note_hotkey: Vec<String>,
+    /// 屏幕亮度 / 色温：按显示器设备名记住上次的设定，启动时补回。
+    #[serde(default)]
+    screen_levels: Vec<display::ScreenLevel>,
 }
 
 fn default_lang() -> String {
     "zh".to_string()
+}
+
+fn default_album_cols() -> usize {
+    2
+}
+
+fn default_album_rows() -> usize {
+    2
+}
+
+fn default_album_dir() -> String {
+    "horizontal".to_string()
 }
 
 impl Default for Config {
@@ -85,6 +115,11 @@ impl Default for Config {
             close_to_tray: true,
             lang: default_lang(),
             last_tool: String::new(),
+            album_cols: default_album_cols(),
+            album_rows: default_album_rows(),
+            album_dir: default_album_dir(),
+            note_hotkey: Vec::new(),
+            screen_levels: Vec::new(),
         }
     }
 }
@@ -117,13 +152,18 @@ struct AppState {
 struct MenuHandles {
     paste: MenuItem<tauri::Wry>,
     docs: MenuItem<tauri::Wry>,
-    filesearch: MenuItem<tauri::Wry>,
     face: MenuItem<tauri::Wry>,
     watermark: MenuItem<tauri::Wry>,
+    album: MenuItem<tauri::Wry>,
+    idcard: MenuItem<tauri::Wry>,
+    note: MenuItem<tauri::Wry>,
     system: Submenu<tauri::Wry>,
+    daily: Submenu<tauri::Wry>,
+    business: Submenu<tauri::Wry>,
     junk: MenuItem<tauri::Wry>,
     large: MenuItem<tauri::Wry>,
     cdrive: MenuItem<tauri::Wry>,
+    display: MenuItem<tauri::Wry>,
     open: MenuItem<tauri::Wry>,
     clean: MenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
@@ -136,15 +176,18 @@ impl MenuHandles {
     fn apply_lang(&self) {
         let _ = self.paste.set_text(i18n::t("文档复制", "Copy documents"));
         let _ = self.docs.set_text(i18n::t("文档工具", "Document tools"));
-        let _ = self
-            .filesearch
-            .set_text(i18n::t("文件查找", "File search"));
         let _ = self.face.set_text(i18n::t("人脸比对", "Face matching"));
         let _ = self.watermark.set_text(i18n::t("水印去除", "Remove watermark"));
+        let _ = self.album.set_text(i18n::t("图片排版", "Image Layout"));
+        let _ = self.idcard.set_text(i18n::t("证件信息提取", "Extract card info"));
+        let _ = self.note.set_text(i18n::t("桌面便签", "Desktop note"));
         let _ = self.system.set_text(i18n::t("系统工具", "System tools"));
+        let _ = self.daily.set_text(i18n::t("日常工具", "Daily tools"));
+        let _ = self.business.set_text(i18n::t("业务工具", "Business tools"));
         let _ = self.junk.set_text(i18n::t("垃圾清理", "Junk cleanup"));
         let _ = self.large.set_text(i18n::t("大文件清理", "Large files"));
         let _ = self.cdrive.set_text(i18n::t("C 盘专清", "C: drive cleanup"));
+        let _ = self.display.set_text(i18n::t("屏幕亮度", "Screen brightness"));
         let _ = self.open.set_text(i18n::t("打开临时文件夹", "Open temp folder"));
         let _ = self.clean.set_text(i18n::t("清理临时文件夹", "Clean temp folder"));
         let _ = self.autostart.set_text(i18n::t("开机自启动", "Launch at login"));
@@ -167,7 +210,7 @@ fn load_config(app: &AppHandle) -> Config {
     Config::default()
 }
 
-fn save_config(app: &AppHandle, cfg: &Config) {
+pub(crate) fn save_config(app: &AppHandle, cfg: &Config) {
     if let Some(dir) = config_path(app).parent() {
         let _ = std::fs::create_dir_all(dir);
     }
@@ -183,6 +226,8 @@ fn start_global_tracking(app: AppHandle) {
     std::thread::spawn(move || {
         // 左键按下状态（上一轮），用于检测按下沿
         let mut was_down = false;
+        // 便签快捷键上一轮是否按下，用于按下沿触发
+        let mut prev_combo = false;
         loop {
             let state = app.state::<AppState>();
             let mut pt = POINT::default();
@@ -216,6 +261,19 @@ fn start_global_tracking(app: AppHandle) {
                 let _ = app.emit_to("main", "mouse-outside-click", ());
             }
             was_down = down;
+
+            // 桌面便签全局快捷键：按下沿进入截屏
+            let hotkey = state.config.lock().unwrap().note_hotkey.clone();
+            let combo = note::hotkey_active(&hotkey);
+            let snip_open = app.get_webview_window("snip")
+                .is_some_and(|window| window.is_visible().unwrap_or(false));
+            if note::hotkey_trigger(combo, prev_combo, snip_open, note::hotkey_recording(&app)) {
+                let app_h = app.clone();
+                let _ = tauri::async_runtime::spawn(async move {
+                    note::enter_snip(&app_h);
+                });
+            }
+            prev_combo = combo;
 
             if state.dragging.load(Ordering::SeqCst) {
                 if let Some((sx, sy, w0x, w0y)) = *state.drag_origin.lock().unwrap() {
@@ -539,6 +597,56 @@ fn request_close(app: AppHandle, state: State<AppState>) {
     }
 }
 
+/// 子菜单展开延迟（SPI_GETMENUSHOWDELAY）的临时改写：
+/// Win32 原生菜单的「悬停后展开子菜单」时间只有系统参数一个开关（默认 400ms），
+/// 菜单本身没有按菜单配置的接口。这里在菜单弹出期间把系统值置 0，菜单关闭后
+/// 立刻还原：fWinIni 传 0 表示只改当前会话、不写注册表，所以用户的「菜单显示延迟」
+/// 设置不会被改动，其它程序也只在菜单打开的这一小段时间里受影响。
+struct MenuDelayGuard {
+    previous: u32,
+    applied: bool,
+}
+
+impl MenuDelayGuard {
+    fn instant() -> Self {
+        let mut previous = 400u32;
+        let flags = SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0);
+        let read = unsafe {
+            SystemParametersInfoW(
+                SPI_GETMENUSHOWDELAY,
+                0,
+                Some(&mut previous as *mut u32 as *mut core::ffi::c_void),
+                flags,
+            )
+        }
+        .is_ok();
+        // 读不到就别乱改；本来就是 0 也不用改。
+        let applied = read && previous > 0;
+        if applied {
+            unsafe {
+                let _ = SystemParametersInfoW(SPI_SETMENUSHOWDELAY, 0, None, flags);
+            }
+        }
+        Self { previous, applied }
+    }
+}
+
+impl Drop for MenuDelayGuard {
+    fn drop(&mut self) {
+        if !self.applied {
+            return;
+        }
+        unsafe {
+            let _ = SystemParametersInfoW(
+                SPI_SETMENUSHOWDELAY,
+                self.previous,
+                None,
+                SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+            );
+        }
+    }
+}
+
 #[tauri::command]
 fn open_context_menu(window: tauri::WebviewWindow) {
     // 不要复用托盘菜单实例：Windows 上一个原生菜单只能属于一个宿主，
@@ -546,7 +654,10 @@ fn open_context_menu(window: tauri::WebviewWindow) {
     let app = window.app_handle();
     let cfg = app.state::<AppState>().config.lock().unwrap().clone();
     if let Ok((menu, _)) = build_menu(app, &cfg) {
+        // popup_menu 在 Windows 上是阻塞调用，退出时菜单已关闭。
+        let guard = MenuDelayGuard::instant();
         let _ = window.popup_menu(&menu);
+        drop(guard);
         // 原生菜单关闭后重置小球 hover，避免 WebView2 把菜单打开时的
         // :hover 状态保留下来，导致右上角关闭按钮一直显示。
         let _ = window.emit("ball-hover-clear", ());
@@ -633,6 +744,7 @@ async fn open_settings_command(app: AppHandle) {
 // 必须由后端关闭，否则点“保存/关闭”后窗口不会消失。
 #[tauri::command]
 fn close_settings(app: AppHandle) {
+    note::stop_hotkey_recording(&app);
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.close();
     }
@@ -736,11 +848,35 @@ fn open_watermark_paths(app: &AppHandle, paths: Option<Vec<String>>) {
     }
 }
 
+/// 让悬浮球把「图片排版」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_album(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("album-open", ());
+    }
+}
+
+/// 让悬浮球把「证件信息提取」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_idcard(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("idcard-open", ());
+    }
+}
+
 /// 让悬浮球把「文件查找」气泡弹出来（菜单 / 左键复用同一个入口）。
 fn open_filesearch(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.emit("fs-open", ());
+    }
+}
+
+/// 让悬浮球把「屏幕亮度」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_display(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("disp-open", ());
     }
 }
 
@@ -756,9 +892,12 @@ const TOOL_MENU_IDS: &[&str] = &[
     "filefind",
     "face",
     "watermark",
+    "album",
+    "idcard",
     "junk",
     "large",
     "cdrive",
+    "display",
 ];
 
 fn is_tool_menu_item(id: &str) -> bool {
@@ -786,6 +925,18 @@ fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
         }
         "watermark" => {
             open_watermark(app);
+            true
+        }
+        "album" => {
+            open_album(app);
+            true
+        }
+        "idcard" => {
+            open_idcard(app);
+            true
+        }
+        "display" => {
+            open_display(app);
             true
         }
         "junk" | "large" | "cdrive" => {
@@ -829,30 +980,58 @@ fn build_menu(
     app: &AppHandle,
     cfg: &Config,
 ) -> tauri::Result<(Menu<tauri::Wry>, MenuHandles)> {
-    // 分区一：文档与图片工具
+    // 主菜单一：系统工具（磁盘清理三项）
+    let junk = MenuItemBuilder::with_id("junk", i18n::t("垃圾清理", "Junk cleanup")).build(app)?;
+    let large =
+        MenuItemBuilder::with_id("large", i18n::t("大文件清理", "Large files")).build(app)?;
+    let cdrive =
+        MenuItemBuilder::with_id("cdrive", i18n::t("C 盘专清", "C: drive cleanup")).build(app)?;
+    let display =
+        MenuItemBuilder::with_id("display", i18n::t("屏幕亮度", "Screen brightness")).build(app)?;
+    let system = Submenu::with_items(
+        app,
+        i18n::t("系统工具", "System tools"),
+        true,
+        &[&junk, &large, &cdrive, &display],
+    )?;
+    // 主菜单二：日常工具（文档与图片的日常处理）
     let paste = MenuItemBuilder::with_id("paste", i18n::t("文档复制", "Copy documents")).build(app)?;
     let docs = MenuItemBuilder::with_id("docs", i18n::t("文档工具", "Document tools")).build(app)?;
-    // 文件查找：紧跟「文档工具」，按名称模糊匹配本机磁盘 / 网络共享盘
-    let filesearch = MenuItemBuilder::with_id("filefind", i18n::t("文件查找", "File search")).build(app)?;
-    let face = MenuItemBuilder::with_id("face", i18n::t("人脸比对", "Face matching")).build(app)?;
     let watermark = MenuItemBuilder::with_id(
         "watermark",
         i18n::t("水印去除", "Remove watermark"),
     )
     .build(app)?;
-    // 系统工具子菜单：磁盘清理三项
-    let junk = MenuItemBuilder::with_id("junk", i18n::t("垃圾清理", "Junk cleanup")).build(app)?;
-    let large =
-        MenuItemBuilder::with_id("large", i18n::t("大文件清理", "Large files")).build(app)?;
-    let cdrive =
-        MenuItemBuilder::with_id("cdrive", i18n::t("C 盘清理", "C: drive cleanup")).build(app)?;
-    let system = Submenu::with_items(
+    let note = MenuItemBuilder::with_id(
+        "note",
+        i18n::t("桌面便签", "Desktop note"),
+    )
+    .build(app)?;
+    let daily = Submenu::with_items(
         app,
-        i18n::t("系统工具", "System tools"),
+        i18n::t("日常工具", "Daily tools"),
         true,
-        &[&junk, &large, &cdrive],
+        &[&paste, &docs, &watermark, &note],
     )?;
-    // 分区二：临时文件夹与程序设置
+    // 主菜单三：业务工具（业务场景的人脸比对、图片排版、证件提取）
+    let face = MenuItemBuilder::with_id("face", i18n::t("人脸比对", "Face matching")).build(app)?;
+    let album = MenuItemBuilder::with_id(
+        "album",
+        i18n::t("图片排版", "Image Layout"),
+    )
+    .build(app)?;
+    let idcard = MenuItemBuilder::with_id(
+        "idcard",
+        i18n::t("证件信息提取", "Extract card info"),
+    )
+    .build(app)?;
+    let business = Submenu::with_items(
+        app,
+        i18n::t("业务工具", "Business tools"),
+        true,
+        &[&face, &album, &idcard],
+    )?;
+    // 末尾：临时文件夹与程序设置
     let open = MenuItemBuilder::with_id("open", i18n::t("打开临时文件夹", "Open temp folder")).build(app)?;
     let clean =
         MenuItemBuilder::with_id("clean", i18n::t("清理临时文件夹", "Clean temp folder")).build(app)?;
@@ -862,21 +1041,25 @@ fn build_menu(
     let settings = MenuItemBuilder::with_id("settings", i18n::t("设置", "Settings")).build(app)?;
     let quit = MenuItemBuilder::with_id("quit", i18n::t("退出", "Quit")).build(app)?;
     let menu = MenuBuilder::new(app)
-        .items(&[&paste, &docs, &filesearch, &face, &watermark])
-        .item(&system)
+        .items(&[&system, &daily, &business])
         .separator()
         .items(&[&open, &clean, &autostart, &settings, &quit])
         .build()?;
     let handles = MenuHandles {
         paste,
         docs,
-        filesearch,
         face,
         watermark,
+        album,
+        idcard,
+        note,
         system,
+        daily,
+        business,
         junk,
         large,
         cdrive,
+        display,
         open,
         clean,
         autostart,
@@ -895,6 +1078,12 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
     match id.as_str() {
+        "note" => {
+            let app_owned = app.to_owned();
+            let _ = tauri::async_runtime::spawn(async move {
+                note::enter_snip(&app_owned);
+            });
+        }
         "settings" => {
             let app_owned = app.to_owned();
             let _ = tauri::async_runtime::spawn(async move {
@@ -1162,6 +1351,7 @@ pub fn run() {
     }
 
     tauri::Builder::default()
+        .register_uri_scheme_protocol("snipimage", |ctx, _request| note::frame_response(ctx.app_handle()))
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![]),
@@ -1181,6 +1371,9 @@ pub fn run() {
         .manage(docs::DocsState::default())
         .manage(face::FaceState::default())
         .manage(watermark::WatermarkState::default())
+        .manage(album::AlbumState::default())
+        .manage(idcard::IdCardState::default())
+        .manage(note::NoteState::default())
         .manage(cleanup::CleanupState::default())
         .manage(filesearch::SearchState::default())
         .manage(shred::ShredState::default())
@@ -1289,6 +1482,8 @@ pub fn run() {
             // （窗口级 on_menu_event 只处理该窗口自身的菜单，收不到托盘菜单的点击）。
             app.on_menu_event(|app_handle, event| handle_menu_event(app_handle, event));
 
+            let _ = note::warmup(app.handle());
+            display::apply_saved(app.handle());
             start_global_tracking(app.handle().clone());
 
             Ok(())
@@ -1329,6 +1524,26 @@ pub fn run() {
             watermark::wm_start,
             watermark::wm_cancel,
             watermark::wm_open_outdir,
+            album::album_pick,
+            album::album_inspect,
+            album::album_start,
+            album::album_cancel,
+            album::album_open_outdir,
+            idcard::id_pick,
+            idcard::id_inspect,
+            idcard::id_status,
+            idcard::id_start,
+            idcard::id_cancel,
+            idcard::id_open_outdir,
+            note::note_set_hotkey_recording,
+            note::note_get_snip,
+            note::note_snip_ready,
+            note::note_window_ready,
+            note::note_confirm,
+            note::note_cancel,
+            note::note_get_note,
+            note::note_close,
+    note::note_resize,
             filesearch::fs_targets,
             filesearch::fs_pick_folder,
             filesearch::fs_search,
@@ -1360,7 +1575,10 @@ pub fn run() {
             shred::shred_take_pending,
             shred::shred_inspect,
             shred::shred_start,
-            shred::shred_cancel
+            shred::shred_cancel,
+            display::display_screens,
+            display::display_apply,
+            display::display_reset
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

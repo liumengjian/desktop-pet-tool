@@ -140,10 +140,15 @@ async function showMsg(msg, duration = 2200) {
 const COLLAPSED_SIZE = [112, 112];
 const EXPANDED_SIZE = [264, 232];
 
+// 当前窗口「可见且可点击」的区域（CSS 像素）。后端是用 SetWindowRgn 在窗口右下角
+// 挖一个 w×h 的矩形，所以气泡一旦比这个矩形宽，左侧就会被硬裁掉一截。
+// 记下来给 bubbleShow 兜底比对：新气泡忘了把「右侧贴边 + 阴影」算进宽度时自动补。
+let lastRegion = { w: COLLAPSED_SIZE[0], h: COLLAPSED_SIZE[1] };
+
 // 主窗口的设计尺寸（CSS 像素，与 tauri.conf.json、lib.rs 的 MAIN_W / MAIN_H 一致）。
 // 所有气泡都是按这个视口宽度排的固定 px 宽度，视口被压小就会溢出被裁，
 // 所以启动时要用它把窗口物理尺寸校准回来（见文件末尾 fitWindowToDesign）。
-const DESIGN_W = 420;
+const DESIGN_W = 500;
 const DESIGN_H = 620;
 
 // 提示气泡按文字长度自适应宽度：短消息（如“临时文件夹已清理”）不再撑成一条长条。
@@ -167,6 +172,7 @@ function measureMsg(msg) {
 
 // resize 窗口尺寸（表情动画由引擎 rAF 驱动，无需额外处理）
 async function resizeWindowSmooth(w, h) {
+  lastRegion = { w, h };
   await window.api.resizeWindow(w, h);
 }
 
@@ -182,6 +188,14 @@ function bubbleShow(el) {
   el.classList.remove('entering');
   el.classList.remove('hidden');
   void el.offsetWidth;
+  // 兜底：气泡比当前可见区域宽时把区域向左补出来（SetWindowRgn 以右下角为锚点），
+  // 免得又出现「气泡左侧被裁一刀」。这里用 offsetLeft/offsetWidth 量布局位置，
+  // 不受入场动画的 transform 影响。
+  const needW = Math.ceil(window.innerWidth - el.offsetLeft) + 6;
+  if (needW > lastRegion.w + 1 && lastRegion.w < DESIGN_W) {
+    const w = Math.min(DESIGN_W, needW);
+    if (w > lastRegion.w) resizeWindowSmooth(w, lastRegion.h);
+  }
   el.classList.add('entering');
 }
 
@@ -216,12 +230,15 @@ function resizeLater(w, h, delay = BUBBLE_HIDE_MS) {
 async function expand() {
   if (expanded) return;
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
-  if (docs.open || face.open || wm.open || fs.open || shred.open) {
+  if (docs.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || disp.open) {
     if (docs.open) hideDocsPanel();
     if (face.open) hideFacePanel();
     if (wm.open) hideWmPanel();
     if (fs.open) hideFsPanel();
     if (shred.open) hideShredPanel();
+    if (album.open) hideAlbumPanel();
+    if (idcard.open) hideIdcardPanel();
+    if (disp.open) hideDispPanel();
     // 等面板退场（200ms）再缩窗口，否则 320 宽的面板会在淡出途中被 264 的窗口裁掉左边一截
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
   }
@@ -256,7 +273,7 @@ let downPos = null;
 
 // 可交互元素（输入框/按钮/气泡）不参与拖动
 function isInteractive(el) {
-  return !!el.closest('input, button, .mini-close, #bubble, #docsBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #msgBubble');
+  return !!el.closest('input, button, .mini-close, #bubble, #docsBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #albumBubble, #idcardBubble, #dispBubble, #msgBubble');
 }
 
 document.addEventListener('mousedown', (e) => {
@@ -298,6 +315,9 @@ document.addEventListener('mouseup', (e) => {
         if (wm.open) hideWmPanel();
         if (fs.open) hideFsPanel();
         if (shred.open) hideShredPanel();
+        if (album.open) hideAlbumPanel();
+        if (idcard.open) hideIdcardPanel();
+        if (disp.open) hideDispPanel();
         if (expanded) collapse();
       };
       window.api.openLastTool()
@@ -306,6 +326,8 @@ document.addEventListener('mouseup', (e) => {
     } else if (!e.target.closest('#bubble') && !e.target.closest('#docsBubble')
       && !e.target.closest('#faceBubble') && !e.target.closest('#wmBubble')
       && !e.target.closest('#fsBubble') && !e.target.closest('#shredBubble')
+      && !e.target.closest('#albumBubble') && !e.target.closest('#idcardBubble')
+      && !e.target.closest('#dispBubble')
       && !e.target.closest('#msgBubble')) {
       // 点击窗口内空白（气泡以外）→ 收起气泡与文档面板
       if (expanded) collapse();
@@ -314,6 +336,9 @@ document.addEventListener('mouseup', (e) => {
       if (wm.open) hideWmPanel();
       if (fs.open) hideFsPanel();
       if (shred.open) hideShredPanel();
+      if (album.open) hideAlbumPanel();
+      if (idcard.open) hideIdcardPanel();
+      if (disp.open) hideDispPanel();
     }
   }
 });
@@ -360,6 +385,8 @@ document.addEventListener('keydown', (e) => {
   if (wm.open) hideWmPanel();
   if (fs.open) hideFsPanel();
   if (shred.open) hideShredPanel();
+  if (album.open) hideAlbumPanel();
+  if (idcard.open) hideIdcardPanel();
 });
 
 // ===== 随机表情池 =====
@@ -583,12 +610,16 @@ window.api.onOutsideClick(() => {
   if (facePickerOpen || Date.now() < faceSuppressUntil) return;
   if (wmPickerOpen || Date.now() < wmSuppressUntil) return;
   if (fsPickerOpen || Date.now() < fsSuppressUntil) return;
+  if (albumPickerOpen || Date.now() < albumSuppressUntil) return;
+  if (idcardPickerOpen || Date.now() < idcardSuppressUntil) return;
   if (expanded) collapse();
   if (docs.open) hideDocsPanel();
   if (face.open) hideFacePanel();
   if (wm.open) hideWmPanel();
   if (fs.open) hideFsPanel();
   if (shred.open) hideShredPanel();
+  if (album.open) hideAlbumPanel();
+  if (idcard.open) hideIdcardPanel();
 });
 
 // 所有声明就绪后启动空闲睡觉计时（2 分钟无点击触发睡觉）
@@ -609,8 +640,11 @@ function applyLang(lang) {
   if (docs.open) { renderDocs(); docsLayout(); }
   if (face.open) { renderFace(); faceLayout(); }
   if (wm.open) { renderWm(); wmLayout(); }
+  if (album.open) { renderAlbum(); albumLayout(); }
+  if (idcard.open) { renderIdcard(); idcardLayout(); }
   if (fs.open) { renderFs(); fsLayout(); }
   if (shred.open) { renderShred(); shredLayout(); }
+  if (disp.open) { renderDisp(); dispLayout(); }
 }
 
 async function loadLangFromConfig() {
@@ -625,8 +659,11 @@ async function loadLangFromConfig() {
   if (docs.open) { renderDocs(); docsLayout(); }
   if (face.open) { renderFace(); faceLayout(); }
   if (wm.open) { renderWm(); wmLayout(); }
+  if (album.open) { renderAlbum(); albumLayout(); }
+  if (idcard.open) { renderIdcard(); idcardLayout(); }
   if (fs.open) { renderFs(); fsLayout(); }
   if (shred.open) { renderShred(); shredLayout(); }
+  if (disp.open) { renderDisp(); dispLayout(); }
 }
 
 try {
@@ -728,8 +765,11 @@ async function hideOtherToolBubbles(except) {
   if (except !== 'docs' && docs.open) { hideDocsPanel(); any = true; }
   if (except !== 'face' && face.open) { hideFacePanel(); any = true; }
   if (except !== 'wm' && wm.open) { hideWmPanel(); any = true; }
+  if (except !== 'album' && album.open) { hideAlbumPanel(); any = true; }
+  if (except !== 'idcard' && idcard.open) { hideIdcardPanel(); any = true; }
   if (except !== 'fs' && fs.open) { hideFsPanel(); any = true; }
   if (except !== 'shred' && shred.open) { hideShredPanel(); any = true; }
+  if (except !== 'disp' && disp.open) { hideDispPanel(); any = true; }
   // 消息提示气泡也占同一个位置，一并退场
   if (!msgBubble.classList.contains('hidden')) { bubbleHide(msgBubble); any = true; }
   // 等淡出动画走完再让新面板入场，否则两块气泡会短暂压在一起
@@ -1600,6 +1640,671 @@ try {
   console.error('人脸比对事件监听注册失败', err);
 }
 
+// ===== 图片排版：批量图片 → R×C 网格排版 docx =====
+const albumBubble = document.getElementById('albumBubble');
+const albumTitle = document.getElementById('albumTitle');
+const albumBack = document.getElementById('albumBack');
+const albumClose = document.getElementById('albumClose');
+const albumList = document.getElementById('albumList');
+const albumCount = document.getElementById('albumCount');
+const albumPick = document.getElementById('albumPick');
+const albumOptions = document.getElementById('albumOptions');
+const albumGrid = document.getElementById('albumGrid');
+const albumGridInfo = document.getElementById('albumGridInfo');
+const albumDirH = document.getElementById('albumDirH');
+const albumDirV = document.getElementById('albumDirV');
+const albumHint = document.getElementById('albumHint');
+const albumActions = document.getElementById('albumActions');
+const albumStart = document.getElementById('albumStart');
+const albumRun = document.getElementById('albumRun');
+const albumRunName = document.getElementById('albumRunName');
+const albumRunFill = document.getElementById('albumRunFill');
+const albumRunLabel = document.getElementById('albumRunLabel');
+const albumRunPct = document.getElementById('albumRunPct');
+const albumCancel = document.getElementById('albumCancel');
+const albumDone = document.getElementById('albumDone');
+const albumDoneMsg = document.getElementById('albumDoneMsg');
+const albumResults = document.getElementById('albumResults');
+const albumOpenDir = document.getElementById('albumOpenDir');
+const albumAgain = document.getElementById('albumAgain');
+
+const ALBUM_W = 380;
+const ALBUM_MAX_H = 508;
+const GRID_MAX = 10;
+
+const album = {
+  open: false,
+  stage: 'choose', // choose | running | done
+  items: [],
+  running: false,
+  outputs: [],
+  cols: 2,
+  rows: 2,
+  dir: 'horizontal',
+  locked: false,
+};
+
+let albumPickerOpen = false;
+let albumSuppressUntil = 0;
+let albumQuietTimer = 0;
+
+async function albumLayout() {
+  clearTimeout(albumBubble._hideTimer);
+  albumBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(ALBUM_MAX_H, Math.max(160, albumBubble.offsetHeight));
+  await resizeNow(ALBUM_W, Math.round(h + 112));
+  requestAnimationFrame(() => {
+    if (album.open) bubbleShow(albumBubble);
+  });
+}
+
+async function openAlbumPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('album');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+  album.open = true;
+  if (album.stage !== 'done' && album.stage !== 'running') album.stage = 'choose';
+  await loadAlbumLayout();
+  renderAlbum();
+  await albumLayout();
+}
+
+function hideAlbumPanel() {
+  if (!album.open) return;
+  album.open = false;
+  bubbleHide(albumBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+async function loadAlbumLayout() {
+  try {
+    const cfg = await invoke('config_get');
+    if (cfg) {
+      album.cols = Math.min(GRID_MAX, Math.max(1, Number(cfg.albumCols) || 2));
+      album.rows = Math.min(GRID_MAX, Math.max(1, Number(cfg.albumRows) || 2));
+      album.dir = cfg.albumDir === 'vertical' ? 'vertical' : 'horizontal';
+    }
+  } catch (err) {
+    /* 沿用默认 */
+  }
+}
+
+function buildAlbumGrid() {
+  albumGrid.innerHTML = '';
+  for (let r = 0; r < GRID_MAX; r += 1) {
+    for (let c = 0; c < GRID_MAX; c += 1) {
+      const cell = document.createElement('button');
+      cell.className = 'album-grid-cell';
+      cell.dataset.r = String(r);
+      cell.dataset.c = String(c);
+      cell.addEventListener('mouseenter', () => {
+        // 已点击锁定后，hover 不再改变当前行列
+        if (album.locked) return;
+        paintAlbumGrid(r, c);
+      });
+      cell.addEventListener('click', () => {
+        album.rows = r + 1;
+        album.cols = c + 1;
+        album.locked = true;
+        paintAlbumGrid(album.rows - 1, album.cols - 1);
+        renderAlbum();
+      });
+      albumGrid.appendChild(cell);
+    }
+  }
+  paintAlbumGrid(album.rows - 1, album.cols - 1);
+}
+
+function paintAlbumGrid(r, c) {
+  Array.from(albumGrid.children).forEach((cell) => {
+    const cr = Number(cell.dataset.r);
+    const cc = Number(cell.dataset.c);
+    cell.classList.toggle('active', cr <= r && cc <= c);
+  });
+  albumGridInfo.textContent = T('album.gridInfo', { rows: r + 1, cols: c + 1 });
+}
+
+function renderAlbumList() {
+  albumList.innerHTML = '';
+  if (!album.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'face-list-empty';
+    empty.textContent = T('album.listEmpty');
+    albumList.appendChild(empty);
+    return;
+  }
+  album.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel;
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (album.running) return;
+      album.items.splice(idx, 1);
+      renderAlbum();
+      albumLayout();
+    });
+    row.append(name, size, remove);
+    albumList.appendChild(row);
+  });
+}
+
+function renderAlbum() {
+  const onDone = album.stage === 'done';
+  const showChoose = album.stage === 'choose';
+  renderAlbumList();
+  albumCount.textContent = String(album.items.length);
+
+  albumOptions.classList.toggle('hidden', !showChoose);
+  albumHint.classList.toggle('hidden', !showChoose);
+  albumActions.classList.toggle('hidden', !showChoose);
+  albumRun.classList.toggle('hidden', album.stage !== 'running');
+  albumDone.classList.toggle('hidden', !onDone);
+  albumBack.classList.toggle('hidden', !onDone);
+
+  albumDirH.classList.toggle('active', album.dir === 'horizontal');
+  albumDirV.classList.toggle('active', album.dir === 'vertical');
+  albumStart.disabled = album.running || !album.items.length;
+
+  if (showChoose) {
+    if (!album.items.length) {
+      albumHint.textContent = T('album.hintEmpty');
+    } else {
+      albumHint.textContent = T('album.hintReady', {
+        n: album.items.length,
+        rows: album.rows,
+        cols: album.cols,
+      });
+    }
+  }
+}
+
+async function pickAlbum() {
+  albumPickerOpen = true;
+  try {
+    const picked = await invoke('album_pick');
+    if (!Array.isArray(picked) || !picked.length) {
+      await hideOtherToolBubbles('album');
+      album.open = true;
+      renderAlbum();
+      await albumLayout();
+      return;
+    }
+    let added = 0;
+    picked.forEach((f) => {
+      if (!f || !f.ok) return;
+      if (album.items.some((x) => x.path === f.path)) return;
+      album.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('album');
+    album.open = true;
+    album.stage = 'choose';
+    renderAlbum();
+    if (!added && picked.length) albumHint.textContent = T('album.notImage');
+    await albumLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('album');
+    album.open = true;
+    albumHint.textContent = T('album.pickFailed', { err });
+    albumHint.classList.remove('hidden');
+    renderAlbum();
+    await albumLayout();
+  } finally {
+    albumPickerOpen = false;
+  }
+}
+
+function armAlbumQuiet() {
+  clearTimeout(albumQuietTimer);
+  albumQuietTimer = setTimeout(() => {
+    if (!album.running) return;
+    albumRunFill.classList.add('is-indeterminate');
+    albumRunPct.textContent = T('docs.working');
+  }, 1200);
+}
+
+function disarmAlbumQuiet() {
+  clearTimeout(albumQuietTimer);
+  albumQuietTimer = 0;
+  albumRunFill.classList.remove('is-indeterminate');
+}
+
+async function startAlbum() {
+  if (album.running || !album.items.length) return;
+  // 记忆本次布局，下次打开沿用
+  try {
+    await invoke('config_set', {
+      newCfg: {
+        albumCols: album.cols,
+        albumRows: album.rows,
+        albumDir: album.dir,
+      },
+    });
+  } catch (e) {
+    /* 布局记忆失败不影响排版 */
+  }
+  album.running = true;
+  album.stage = 'running';
+  album.outputs = [];
+  albumRunName.textContent = '';
+  albumRunLabel.textContent = T('album.runStart');
+  albumRunPct.textContent = '0%';
+  albumRunFill.style.width = '0%';
+  disarmAlbumQuiet();
+  armAlbumQuiet();
+  renderAlbum();
+  await albumLayout();
+  showRing(0);
+
+  try {
+    await invoke('album_start', {
+      job: {
+        paths: album.items.map((f) => f.path),
+        cols: album.cols,
+        rows: album.rows,
+        direction: album.dir,
+      },
+    });
+  } catch (err) {
+    album.running = false;
+    hideRing();
+    onAlbumDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onAlbumProgress(payload) {
+  if (!payload || !album.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  disarmAlbumQuiet();
+  albumRunFill.style.width = `${pct}%`;
+  albumRunPct.textContent = `${Math.round(pct)}%`;
+  armAlbumQuiet();
+  if (payload.name) albumRunName.textContent = payload.name;
+  if (payload.label) albumRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onAlbumDone(payload) {
+  const ok = !!(payload && payload.ok);
+  album.running = false;
+  disarmAlbumQuiet();
+  hideRing();
+  album.outputs = (payload && payload.outputs) || [];
+  album.stage = 'done';
+
+  albumDoneMsg.textContent = (payload && payload.message) || T(ok ? 'docs.successStatus' : 'album.failed');
+  albumDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  albumResults.innerHTML = '';
+  album.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    albumResults.appendChild(row);
+  });
+  albumOpenDir.disabled = !ok;
+
+  if (ok) album.items = [];
+
+  if (!album.open) {
+    showMsg(ok ? T('album.doneToast') : T('album.failedToast'), 2600);
+    return;
+  }
+  renderAlbum();
+  albumLayout();
+}
+
+albumPick.addEventListener('click', (e) => { e.stopPropagation(); pickAlbum(); });
+albumStart.addEventListener('click', (e) => { e.stopPropagation(); startAlbum(); });
+albumCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('album_cancel').catch(() => {});
+  albumRunLabel.textContent = T('album.canceling');
+});
+albumOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  albumSuppressUntil = Date.now() + 1500;
+  invoke('album_open_outdir', { paths: album.outputs.map((o) => o.path) }).catch(() => {});
+});
+albumBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (album.running) return;
+  album.stage = 'choose';
+  album.outputs = [];
+  renderAlbum();
+  albumLayout();
+});
+albumAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  album.stage = 'choose';
+  album.items = [];
+  album.outputs = [];
+  hideAlbumPanel();
+});
+albumClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (album.running) invoke('album_cancel').catch(() => {});
+  hideAlbumPanel();
+});
+albumDirH.addEventListener('click', (e) => {
+  e.stopPropagation();
+  album.dir = 'horizontal';
+  renderAlbum();
+});
+albumDirV.addEventListener('click', (e) => {
+  e.stopPropagation();
+  album.dir = 'vertical';
+  renderAlbum();
+});
+
+buildAlbumGrid();
+
+try {
+  window.__TAURI__.event.listen('album-open', () => openAlbumPanel());
+  window.__TAURI__.event.listen('album-progress', (e) => onAlbumProgress(e.payload));
+  window.__TAURI__.event.listen('album-done', (e) => onAlbumDone(e.payload));
+} catch (err) {
+  console.error('图片排版事件监听注册失败', err);
+}
+
+// ===== 证件信息提取：图片 / PDF / Word → 本机 OCR → Excel =====
+const idcardBubble = document.getElementById('idcardBubble');
+const idcardBack = document.getElementById('idcardBack');
+const idcardClose = document.getElementById('idcardClose');
+const idcardList = document.getElementById('idcardList');
+const idcardCount = document.getElementById('idcardCount');
+const idcardPick = document.getElementById('idcardPick');
+const idcardHint = document.getElementById('idcardHint');
+const idcardActions = document.getElementById('idcardActions');
+const idcardStart = document.getElementById('idcardStart');
+const idcardRun = document.getElementById('idcardRun');
+const idcardRunName = document.getElementById('idcardRunName');
+const idcardRunFill = document.getElementById('idcardRunFill');
+const idcardRunLabel = document.getElementById('idcardRunLabel');
+const idcardRunPct = document.getElementById('idcardRunPct');
+const idcardCancel = document.getElementById('idcardCancel');
+const idcardDone = document.getElementById('idcardDone');
+const idcardDoneMsg = document.getElementById('idcardDoneMsg');
+const idcardResults = document.getElementById('idcardResults');
+const idcardOpenDir = document.getElementById('idcardOpenDir');
+const idcardAgain = document.getElementById('idcardAgain');
+
+const IDCARD_W = 380;
+const IDCARD_MAX_H = 508;
+
+const idcard = {
+  open: false,
+  running: false,
+  stage: 'choose',
+  items: [],
+  outputs: [],
+};
+let idcardPickerOpen = false;
+let idcardSuppressUntil = 0;
+let idcardQuietTimer = 0;
+
+async function idcardLayout() {
+  clearTimeout(idcardBubble._hideTimer);
+  idcardBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(IDCARD_MAX_H, Math.max(160, idcardBubble.offsetHeight));
+  await resizeNow(IDCARD_W, Math.round(h + 112));
+  requestAnimationFrame(() => {
+    if (idcard.open) bubbleShow(idcardBubble);
+  });
+}
+
+async function openIdcardPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('idcard');
+  if (seq !== toolOpenSeq) return;
+  idcard.open = true;
+  if (idcard.stage !== 'done' && idcard.stage !== 'running') idcard.stage = 'choose';
+  renderIdcard();
+  await idcardLayout();
+}
+
+function hideIdcardPanel() {
+  if (!idcard.open) return;
+  idcard.open = false;
+  bubbleHide(idcardBubble);
+}
+
+function renderIdcardList() {
+  idcardList.innerHTML = '';
+  if (!idcard.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'face-list-empty';
+    empty.textContent = T('idcard.listEmpty');
+    idcardList.appendChild(empty);
+    return;
+  }
+  idcard.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel || '';
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (idcard.running) return;
+      idcard.items.splice(idx, 1);
+      renderIdcard();
+      idcardLayout();
+    });
+    row.append(name, size, remove);
+    idcardList.appendChild(row);
+  });
+}
+
+function renderIdcard() {
+  const onDone = idcard.stage === 'done';
+  const showChoose = idcard.stage === 'choose';
+  renderIdcardList();
+  idcardCount.textContent = String(idcard.items.length);
+  idcardActions.classList.toggle('hidden', !showChoose);
+  idcardHint.classList.toggle('hidden', !showChoose);
+  idcardRun.classList.toggle('hidden', idcard.stage !== 'running');
+  idcardDone.classList.toggle('hidden', !onDone);
+  idcardBack.classList.toggle('hidden', !onDone);
+  idcardStart.disabled = idcard.running || !idcard.items.length;
+
+  if (showChoose) {
+    if (!idcard.items.length) {
+      idcardHint.textContent = T('idcard.hintEmpty');
+    } else {
+      idcardHint.textContent = T('idcard.hintReady', { n: idcard.items.length });
+    }
+  }
+}
+
+async function pickIdcard() {
+  idcardPickerOpen = true;
+  try {
+    const picked = await invoke('id_pick');
+    let added = 0;
+    picked.forEach((f) => {
+      if (!f.ok) return;
+      if (idcard.items.some((x) => x.path === f.path)) return;
+      idcard.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('idcard');
+    idcard.open = true;
+    idcard.stage = 'choose';
+    renderIdcard();
+    if (!added && picked.length) idcardHint.textContent = T('idcard.notSupported');
+    await idcardLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('idcard');
+    idcard.open = true;
+    idcardHint.textContent = T('idcard.pickFailed', { err });
+    idcardHint.classList.remove('hidden');
+    renderIdcard();
+    await idcardLayout();
+  } finally {
+    idcardPickerOpen = false;
+  }
+}
+
+function armIdcardQuiet() {
+  clearTimeout(idcardQuietTimer);
+  idcardQuietTimer = setTimeout(() => {
+    if (!idcard.running) return;
+    idcardRunFill.classList.add('is-indeterminate');
+    idcardRunPct.textContent = T('docs.working');
+  }, 1200);
+}
+
+function disarmIdcardQuiet() {
+  clearTimeout(idcardQuietTimer);
+  idcardQuietTimer = 0;
+  idcardRunFill.classList.remove('is-indeterminate');
+}
+
+async function startIdcard() {
+  if (idcard.running || !idcard.items.length) return;
+  idcard.running = true;
+  idcard.stage = 'running';
+  idcard.outputs = [];
+  idcardRunName.textContent = '';
+  idcardRunLabel.textContent = T('idcard.runStart');
+  idcardRunPct.textContent = '0%';
+  idcardRunFill.style.width = '0%';
+  disarmIdcardQuiet();
+  armIdcardQuiet();
+  renderIdcard();
+  await idcardLayout();
+  showRing(0);
+
+  try {
+    await invoke('id_start', {
+      job: { files: idcard.items.map((f) => f.path) },
+    });
+  } catch (err) {
+    idcard.running = false;
+    hideRing();
+    onIdcardDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onIdcardProgress(payload) {
+  if (!payload || !idcard.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  disarmIdcardQuiet();
+  idcardRunFill.style.width = `${pct}%`;
+  idcardRunPct.textContent = `${Math.round(pct)}%`;
+  armIdcardQuiet();
+  if (payload.name) idcardRunName.textContent = payload.name;
+  if (payload.label) idcardRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onIdcardDone(payload) {
+  const ok = !!(payload && payload.ok);
+  idcard.running = false;
+  disarmIdcardQuiet();
+  hideRing();
+  idcard.outputs = (payload && payload.outputs) || [];
+  idcard.stage = 'done';
+
+  idcardDoneMsg.textContent = (payload && payload.message) || T(ok ? 'docs.successStatus' : 'idcard.failed');
+  idcardDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  idcardResults.innerHTML = '';
+  idcard.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    idcardResults.appendChild(row);
+  });
+  idcardOpenDir.disabled = !ok;
+
+  if (ok) idcard.items = [];
+
+  if (!idcard.open) {
+    showMsg(ok ? T('idcard.doneToast') : T('idcard.failedToast'), 2600);
+    return;
+  }
+  renderIdcard();
+  idcardLayout();
+}
+
+idcardPick.addEventListener('click', (e) => { e.stopPropagation(); pickIdcard(); });
+idcardStart.addEventListener('click', (e) => { e.stopPropagation(); startIdcard(); });
+idcardCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('id_cancel').catch(() => {});
+  idcardRunLabel.textContent = T('idcard.canceling');
+});
+idcardOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  idcardSuppressUntil = Date.now() + 1500;
+  invoke('id_open_outdir', { paths: idcard.outputs.map((o) => o.path) }).catch(() => {});
+});
+idcardBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (idcard.running) return;
+  idcard.stage = 'choose';
+  idcard.outputs = [];
+  renderIdcard();
+  idcardLayout();
+});
+idcardAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  idcard.stage = 'choose';
+  idcard.items = [];
+  idcard.outputs = [];
+  hideIdcardPanel();
+});
+idcardClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (idcard.running) invoke('id_cancel').catch(() => {});
+  hideIdcardPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('idcard-open', () => openIdcardPanel());
+  window.__TAURI__.event.listen('idcard-progress', (e) => onIdcardProgress(e.payload));
+  window.__TAURI__.event.listen('idcard-done', (e) => onIdcardDone(e.payload));
+} catch (err) {
+  console.error('证件信息提取事件监听注册失败', err);
+}
+
 // ===== 图片水印去除：选图 → 画笔 / 框选 mask → 模型修复 =====
 const wmBubble = document.getElementById('wmBubble');
 const wmTitle = document.getElementById('wmTitle');
@@ -1631,8 +2336,8 @@ const wmResults = document.getElementById('wmResults');
 const wmOpenDir = document.getElementById('wmOpenDir');
 const wmAgain = document.getElementById('wmAgain');
 
-const WM_W = 420;  // 窗口宽；气泡 380 + 左右边距 40，与文档/人脸同一套边距
-const WM_MAX_H = 508;
+const WM_W = 500;  // 窗口宽；气泡 460 + 左右边距 40
+const WM_MAX_H = 560;
 
 const wm = {
   open: false,
@@ -3113,6 +3818,240 @@ function leaveAccept(keepMood = false) {
 }
 
 // 后端处理任务的状态（忙碌 / 空闲 / 出错）
+// ===== 屏幕亮度：每台显示器一条亮度（硬件 DDC/CI 优先，失败降级软件调暗）+ 一条色温 =====
+const dispBubble = document.getElementById('dispBubble');
+const dispClose = document.getElementById('dispClose');
+const dispScreens = document.getElementById('dispScreens');
+const dispBri = document.getElementById('dispBri');
+const dispBriVal = document.getElementById('dispBriVal');
+const dispTone = document.getElementById('dispTone');
+const dispToneVal = document.getElementById('dispToneVal');
+const dispDay = document.getElementById('dispDay');
+const dispRead = document.getElementById('dispRead');
+const dispNight = document.getElementById('dispNight');
+const dispHint = document.getElementById('dispHint');
+const dispResetBtn = document.getElementById('dispReset');
+const dispDone = document.getElementById('dispDone');
+
+// 窗口可见区域宽度 = 气泡宽 330 + 右侧贴边 22 + 阴影余量 6。
+// 注意别再直接照抄气泡宽度：贴边那 22px 必须算进来，否则气泡左边会被窗口挖掉的
+// 区域裁掉一窄条（之前其它面板踩的就是这个坑）。
+const DISP_W = 358;
+const DISP_MAX_H = 508; // 与其它工具气泡一致：主窗口 620，扣掉底部偏移与留白
+
+const disp = {
+  open: false,
+  sel: 0,
+  screens: [], // { index, device, primary, width, height, hardware, brightness, tone }
+};
+
+let dispTimer = 0;
+let dispBusy = false;      // DDC/CI 是阻塞调用，同一时刻只下发一条
+let dispPending = null;    // 排队中的下一次下发（只关心是否要落盘）
+
+function toneKelvin(tone) {
+  const t = Math.max(0, Math.min(100, Number(tone) || 0));
+  return Math.round(6500 - 32 * t);
+}
+
+async function dispLayout() {
+  clearTimeout(dispBubble._hideTimer);
+  dispBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(DISP_MAX_H, Math.max(150, dispBubble.offsetHeight));
+  await resizeNow(DISP_W, Math.round(h + 112));
+  requestAnimationFrame(() => {
+    if (disp.open) bubbleShow(dispBubble);
+  });
+}
+
+function renderDisp() {
+  dispScreens.innerHTML = '';
+  disp.screens.forEach((s, i) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (i === disp.sel ? ' active' : '');
+    const name = s.primary ? T('disp.primary') : T('disp.screen', { n: i + 1 });
+    b.textContent = `${name} ${s.width}×${s.height}`;
+    b.addEventListener('click', (e) => {
+      e.stopPropagation();
+      // 切换前先把当前这块屏还没落盘的改动写掉，否则调完 A 屏切到 B 屏会丢
+      const cur = disp.screens[disp.sel];
+      if (cur && i !== disp.sel) {
+        clearTimeout(dispTimer);
+        invoke('display_apply', {
+          index: cur.index,
+          brightness: Number(dispBri.value),
+          tone: Number(dispTone.value),
+          save: true,
+        }).catch(() => {});
+      }
+      disp.sel = i;
+      renderDisp();
+    });
+    dispScreens.appendChild(b);
+  });
+
+  const s = disp.screens[disp.sel];
+  if (!s) {
+    dispBri.disabled = true;
+    dispTone.disabled = true;
+    dispBriVal.textContent = '—';
+    dispToneVal.textContent = '—';
+    dispHint.textContent = T('disp.empty');
+    return;
+  }
+  dispBri.disabled = false;
+  dispTone.disabled = false;
+  dispBri.value = String(s.brightness);
+  dispTone.value = String(s.tone);
+  dispBriVal.textContent = `${s.brightness}%`;
+  dispToneVal.textContent = `${toneKelvin(s.tone)}K`;
+  dispHint.textContent = s.hardware ? T('disp.hardware') : T('disp.software');
+}
+
+async function dispApplyNow(save) {
+  const s = disp.screens[disp.sel];
+  if (!s) return;
+  const brightness = Number(dispBri.value);
+  const tone = Number(dispTone.value);
+  s.brightness = brightness;
+  s.tone = tone;
+  try {
+    const out = await invoke('display_apply', { index: s.index, brightness, tone, save });
+    if (out && typeof out.hardware === 'boolean' && out.hardware !== s.hardware) {
+      s.hardware = out.hardware;
+      if (disp.open) dispHint.textContent = s.hardware ? T('disp.hardware') : T('disp.software');
+    }
+  } catch (err) {
+    // 拖动中的偶发失败（显示器句柄失效等）不打断体验，松手那一次才提示
+    if (save && disp.open) dispHint.textContent = T('disp.failed', { err: String(err) });
+  }
+}
+
+function dispPush(save) {
+  if (dispBusy) {
+    dispPending = { save: save || (dispPending && dispPending.save) };
+    return;
+  }
+  dispBusy = true;
+  dispApplyNow(save).finally(() => {
+    dispBusy = false;
+    if (dispPending) {
+      const p = dispPending;
+      dispPending = null;
+      dispPush(p.save);
+    }
+  });
+}
+
+/// 拖动中节流下发（软件路径才需要即时反馈），松手立刻下发并落盘
+function dispKick(save) {
+  clearTimeout(dispTimer);
+  if (save) {
+    dispPush(true);
+    return;
+  }
+  dispTimer = setTimeout(() => dispPush(false), 110);
+}
+
+async function dispRefresh(keepSel) {
+  let list = [];
+  try {
+    list = await invoke('display_screens');
+  } catch (err) {
+    console.error('枚举显示器失败', err);
+  }
+  disp.screens = (list || []).map((s) => ({
+    index: s.index,
+    device: s.device,
+    primary: !!s.primary,
+    width: s.width,
+    height: s.height,
+    hardware: !!s.hardware,
+    brightness: s.brightness,
+    tone: s.tone,
+  }));
+  if (!disp.screens.length || !keepSel || disp.sel >= disp.screens.length) disp.sel = 0;
+  renderDisp();
+}
+
+async function openDispPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('disp');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+  disp.open = true;
+  dispHint.textContent = '';
+  await dispRefresh(true);
+  if (seq !== toolOpenSeq) return;
+  await dispLayout();
+}
+
+function hideDispPanel() {
+  if (!disp.open) return;
+  disp.open = false;
+  clearTimeout(dispTimer);
+  bubbleHide(dispBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+async function dispPreset(brightness, tone) {
+  const s = disp.screens[disp.sel];
+  if (!s) return;
+  clearTimeout(dispTimer);
+  dispBri.value = String(brightness);
+  dispTone.value = String(tone);
+  s.brightness = brightness;
+  s.tone = tone;
+  dispBriVal.textContent = `${brightness}%`;
+  dispToneVal.textContent = `${toneKelvin(tone)}K`;
+  try {
+    await invoke('display_apply', { index: s.index, brightness, tone, save: true });
+  } catch (err) {
+    dispHint.textContent = T('disp.failed', { err: String(err) });
+  }
+}
+
+dispBri.addEventListener('input', (e) => {
+  e.stopPropagation();
+  dispBriVal.textContent = `${dispBri.value}%`;
+  dispKick(false);
+});
+dispBri.addEventListener('change', (e) => {
+  e.stopPropagation();
+  dispKick(true);
+});
+dispTone.addEventListener('input', (e) => {
+  e.stopPropagation();
+  dispToneVal.textContent = `${toneKelvin(dispTone.value)}K`;
+  dispKick(false);
+});
+dispTone.addEventListener('change', (e) => {
+  e.stopPropagation();
+  dispKick(true);
+});
+dispDay.addEventListener('click', (e) => { e.stopPropagation(); dispPreset(100, 0); });
+dispRead.addEventListener('click', (e) => { e.stopPropagation(); dispPreset(75, 40); });
+dispNight.addEventListener('click', (e) => { e.stopPropagation(); dispPreset(45, 75); });
+dispResetBtn.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  const s = disp.screens[disp.sel];
+  try {
+    await invoke('display_reset', { index: s ? s.index : null });
+  } catch (err) {
+    dispHint.textContent = T('disp.failed', { err: String(err) });
+  }
+  await dispRefresh(true);
+});
+dispDone.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(); });
+dispClose.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(); });
+
+try {
+  window.__TAURI__.event.listen('disp-open', () => { openDispPanel(); });
+} catch (err) {
+  console.error('屏幕亮度事件监听注册失败', err);
+}
+
 window.__TAURI__.event.listen('docs-mood', (e) => {
   const mood = e.payload;
   if (mood === 'busy') {

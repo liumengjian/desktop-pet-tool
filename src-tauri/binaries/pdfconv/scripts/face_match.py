@@ -22,16 +22,33 @@ import time
 from io import BytesIO
 
 # ---- 依赖目录叠加：必须在 import 之前完成 -----------------------------------
+def _add_dll_dir(path):
+    """把原生 DLL 目录登记进 Windows 搜索路径（Python 3.8+ 需要显式登记）。"""
+    if not path or not os.path.isdir(path):
+        return
+    try:
+        os.add_dll_directory(path)
+    except (OSError, AttributeError):
+        pass
+    old = os.environ.get("PATH", "")
+    os.environ["PATH"] = path + os.pathsep + old if old else path
+
+
 def _prepend(env_key):
     raw = os.environ.get(env_key)
     if not raw:
         return
     for part in raw.split(os.pathsep):
         part = part.strip()
-        if part and os.path.isdir(part) and part not in sys.path:
-            sys.path.insert(0, part)
+        if part and os.path.isdir(part):
+            if part not in sys.path:
+                sys.path.insert(0, part)
+            _add_dll_dir(part)
+            _add_dll_dir(os.path.join(part, "capi"))
 
 
+# 内嵌 Python 目录（VC++ 运行库 DLL 所在）也登记到 DLL 搜索路径
+_add_dll_dir(os.path.dirname(sys.executable))
 _prepend("PDFCONV_SITE_PACKAGES")
 _prepend("FACE_DEPS")
 
@@ -69,7 +86,16 @@ LOW_RES_FACE_PX = 112
 
 
 def _session(path):
-    import onnxruntime as ort
+    try:
+        import onnxruntime as ort
+    except (ImportError, OSError) as e:
+        sys.stderr.write("onnxruntime load failed: {}\n".format(e))
+        emit({
+            "t": "done",
+            "status": "error",
+            "message": "图像运行时加载失败：缺少系统运行库或 CPU 不支持，请联系支持",
+        })
+        sys.exit(2)
 
     opts = ort.SessionOptions()
     opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -639,6 +665,7 @@ def main():
             lowq = bool(a_item["lowq"] or b_item["lowq"])
             pairs.append(
                 {
+                    "idx": i,
                     "a": a_item["path"],
                     "b": b_item["path"],
                     "score": s,
@@ -646,7 +673,8 @@ def main():
                     "status": "自动通过" if s >= args.high else "待人工复核",
                 }
             )
-        pairs.sort(key=lambda x: -x["score"])
+        # 默认按第一组（A 组）照片的上传先后排列，不再按相似度分数排序
+        pairs.sort(key=lambda x: x["idx"])
         for i, item in enumerate(ok_a):
             if i not in used_a:
                 unmatched_a.append({"path": item["path"], "best": float(scores[i].max())})

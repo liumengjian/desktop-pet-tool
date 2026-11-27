@@ -74,6 +74,16 @@
       transition: background 0.2s;
     }
     .footer button:hover { background: #c2c4c3; }
+    .path-row input.recording {
+      border-color: #715ebd;
+      background: #fbfaff;
+      box-shadow: 0 0 0 2px rgba(113, 94, 189, 0.12);
+    }
+    .footer button:disabled {
+      opacity: 0.55;
+      cursor: not-allowed;
+    }
+    .tip.err { color: #d64545; }
   </style>
 </head>
 <body>
@@ -107,6 +117,17 @@
   </div>
 
   <div class="field">
+    <label data-i18n="set.hotkey">截屏快捷键</label>
+    <div class="path-row">
+      <input type="text" id="hotkeyInput" readonly data-i18n-placeholder="set.hotkeyEmpty">
+      <button id="hotkeyBtn" data-i18n="set.hotkeyRecord">录制</button>
+      <button id="hotkeyClearBtn" data-i18n="set.hotkeyClear">清除</button>
+    </div>
+    <div class="tip" data-i18n="set.hotkeyTip">点击「录制」后按下组合键（如 Ctrl+Shift+K）；留空表示不启用。</div>
+    <div class="tip" id="hotkeyMsg" hidden></div>
+  </div>
+
+  <div class="field">
     <label data-i18n="set.closeTitle">点击悬浮球右上角关闭按钮时</label>
     <div class="radio-row">
       <label class="radio-item">
@@ -135,7 +156,10 @@
       getConfig: () => window.__TAURI__.core.invoke('config_get'),
       setConfig: (cfg) => window.__TAURI__.core.invoke('config_set', { newCfg: cfg }),
       pickTempDir: () => window.__TAURI__.core.invoke('config_pick_temp_dir'),
-      closeSettings: () => window.__TAURI__.core.invoke('close_settings')
+      closeSettings: () => window.__TAURI__.core.invoke('close_settings'),
+      // 通知后台暂停 / 恢复截图监听，避免录制时被自己的快捷键截屏
+      setHotkeyRecording: (active) =>
+        window.__TAURI__.core.invoke('note_set_hotkey_recording', { active: !!active })
     };
 
     const tempDirInput = document.getElementById('tempDir');
@@ -147,6 +171,223 @@
     const langEn = document.getElementById('langEn');
     const saveBtn = document.getElementById('saveBtn');
     const closeBtn = document.getElementById('closeBtn');
+    const hotkeyInput = document.getElementById('hotkeyInput');
+    const hotkeyBtn = document.getElementById('hotkeyBtn');
+    const hotkeyClearBtn = document.getElementById('hotkeyClearBtn');
+
+    // ---- 快捷键录制 ----
+    const MOD_ORDER = ['Ctrl', 'Shift', 'Alt', 'Win'];
+    const CODE_NAMES = {
+      Space: 'Space',
+      Tab: 'Tab',
+      Backspace: 'Backspace',
+      Delete: 'Delete',
+      Insert: 'Insert',
+      Home: 'Home',
+      End: 'End',
+      PageUp: 'PageUp',
+      PageDown: 'PageDown',
+      ArrowUp: 'Up',
+      ArrowDown: 'Down',
+      ArrowLeft: 'Left',
+      ArrowRight: 'Right',
+      NumpadAdd: 'Num+',
+      NumpadSubtract: 'Num-',
+      NumpadMultiply: 'Num*',
+      NumpadDivide: 'Num/',
+      NumpadDecimal: 'Num.'
+    };
+
+    const hotkeyMsg = document.getElementById('hotkeyMsg');
+
+    let hotkeyCombo = [];      // 已确认的组合
+    let recording = false;
+    let pendingMods = new Set();
+    let pendingMains = [];
+    let backupCombo = [];      // 开始录制前的组合，Esc / 失焦时恢复
+    let session = 0;           // 防止旧的异步回调覆盖新的录制状态
+
+    function errText(err) {
+      if (!err) return 'unknown error';
+      if (typeof err === 'string') return err;
+      return err.message || String(err);
+    }
+
+    function showHotkeyMsg(key, vars, isError) {
+      if (!key) {
+        hotkeyMsg.hidden = true;
+        hotkeyMsg.textContent = '';
+        hotkeyMsg.classList.remove('err');
+        return;
+      }
+      hotkeyMsg.hidden = false;
+      hotkeyMsg.textContent = window.I18N.t(key, vars);
+      hotkeyMsg.classList.toggle('err', !!isError);
+    }
+
+    function modNameOf(code) {
+      if (code === 'ControlLeft' || code === 'ControlRight') return 'Ctrl';
+      if (code === 'ShiftLeft' || code === 'ShiftRight') return 'Shift';
+      if (code === 'AltLeft' || code === 'AltRight') return 'Alt';
+      if (code === 'MetaLeft' || code === 'MetaRight') return 'Win';
+      return '';
+    }
+
+    // 用 e.code 解析主键：不受中文输入法、Shift 符号和键盘布局影响
+    function mainNameOf(code) {
+      if (/^Key[A-Z]$/.test(code)) return code.slice(3);
+      if (/^Digit[0-9]$/.test(code)) return code.slice(5);
+      if (/^Numpad[0-9]$/.test(code)) return 'Num' + code.slice(6);
+      if (/^F([1-9]|1[0-9]|2[0-4])$/.test(code)) return code;
+      return CODE_NAMES[code] || '';
+    }
+
+    function pendingList() {
+      const mods = [];
+      MOD_ORDER.forEach((m) => { if (pendingMods.has(m)) mods.push(m); });
+      return mods.concat(pendingMains);
+    }
+
+    function renderHotkey() {
+      const list = recording ? pendingList() : hotkeyCombo;
+      hotkeyInput.value = list.length ? list.join('+') : '';
+    }
+
+    function updatePlaceholder() {
+      hotkeyInput.placeholder = recording
+        ? window.I18N.t('set.hotkeyRecording')
+        : window.I18N.t('set.hotkeyEmpty');
+    }
+
+    function setRecordingUI(on) {
+      hotkeyBtn.setAttribute('data-i18n', on ? 'set.hotkeyDone' : 'set.hotkeyRecord');
+      hotkeyBtn.textContent = window.I18N.t(on ? 'set.hotkeyDone' : 'set.hotkeyRecord');
+      hotkeyInput.setAttribute('data-i18n-placeholder', on ? 'set.hotkeyRecording' : 'set.hotkeyEmpty');
+      hotkeyInput.classList.toggle('recording', on);
+      updatePlaceholder();
+      renderHotkey();
+    }
+
+    async function startRecording() {
+      if (recording) return;
+      const token = ++session;
+      recording = true;
+      pendingMods = new Set();
+      pendingMains = [];
+      backupCombo = hotkeyCombo.slice();
+      showHotkeyMsg(null);
+      setRecordingUI(true);
+      saveBtn.disabled = true;
+      try {
+        await window.api.setHotkeyRecording(true);
+        // 等待后台回应期间用户已经结束 / 取消录制：立刻撤回抑制
+        if (token !== session) window.api.setHotkeyRecording(false).catch(() => {});
+        else saveBtn.disabled = false;
+      } catch (err) {
+        if (token !== session) return;
+        // 后台没能暂停截图：放弃本次录制，避免真的触发截屏
+        recording = false;
+        setRecordingUI(false);
+        saveBtn.disabled = false;
+        showHotkeyMsg('set.hotkeySuppressStartFailed', { err: errText(err) }, true);
+      }
+    }
+
+    // commit=true：确认当前按键；commit=false：取消并恢复原组合
+    async function stopRecording(commit) {
+      if (!recording) return;
+      const token = ++session;
+      recording = false;
+      if (commit) {
+        const list = pendingList();
+        if (pendingMains.length) {
+          hotkeyCombo = list;
+          showHotkeyMsg('set.hotkeyRecorded', { combo: list.join('+') }, false);
+        } else {
+          hotkeyCombo = backupCombo.slice();
+          showHotkeyMsg('set.hotkeyNoKey', null, false);
+        }
+      } else {
+        hotkeyCombo = backupCombo.slice();
+        showHotkeyMsg(null);
+      }
+      setRecordingUI(false);
+      saveBtn.disabled = true;
+      try {
+        await window.api.setHotkeyRecording(false);
+      } catch (err) {
+        if (token === session) showHotkeyMsg('set.hotkeySuppressStopFailed', { err: errText(err) }, true);
+      }
+      if (!recording && token === session) saveBtn.disabled = false;
+    }
+
+    hotkeyBtn.addEventListener('click', () => {
+      if (recording) stopRecording(true);
+      else startRecording();
+    });
+
+    // 点输入框也能开始录制
+    hotkeyInput.addEventListener('click', () => {
+      if (!recording) startRecording();
+    });
+
+    hotkeyClearBtn.addEventListener('click', async () => {
+      if (recording) await stopRecording(false);
+      hotkeyCombo = [];
+      showHotkeyMsg(null);
+      setRecordingUI(false);
+    });
+
+    document.addEventListener('keydown', (e) => {
+      if (!recording) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.repeat) return; // 长按重复忽略
+      const code = e.code || '';
+      if (code === 'Escape') {
+        stopRecording(false);
+        return;
+      }
+      if (code === 'Enter' || code === 'NumpadEnter') {
+        stopRecording(true);
+        return;
+      }
+      const mod = modNameOf(code);
+      if (mod) {
+        if (!pendingMods.has(mod)) {
+          pendingMods.add(mod);
+          renderHotkey();
+        }
+        return;
+      }
+      // Preserve modifiers already held when the input receives focus (including IME key events).
+      if (e.ctrlKey) pendingMods.add('Ctrl');
+      if (e.shiftKey) pendingMods.add('Shift');
+      if (e.altKey) pendingMods.add('Alt');
+      if (e.metaKey) pendingMods.add('Win');
+      const main = mainNameOf(code);
+      if (!main) return; // 不支持的键，继续等待
+      if (pendingMains.indexOf(main) !== -1) return; // 去重
+      pendingMains.push(main);
+      renderHotkey();
+    }, true);
+
+    // 松开修饰键：还没按主键时撤掉，避免误粘 Ctrl
+    document.addEventListener('keyup', (e) => {
+      if (!recording) return;
+      const mod = modNameOf(e.code || '');
+      if (!mod) return;
+      e.preventDefault();
+      if (pendingMains.length === 0 && pendingMods.has(mod)) {
+        pendingMods.delete(mod);
+        renderHotkey();
+      }
+    }, true);
+
+    // 窗口失焦按取消处理，恢复原组合
+    window.addEventListener('blur', () => {
+      if (recording) stopRecording(false);
+    });
 
     // 加载当前配置（语言先落定，再显示其余文案）
     window.api.getConfig().then(cfg => {
@@ -155,6 +396,9 @@
       alwaysOnTop.checked = cfg.alwaysOnTop;
       if (cfg.closeToTray) closeTray.checked = true; else closeQuit.checked = true;
       if (cfg.lang === 'en') langEn.checked = true; else langZh.checked = true;
+      hotkeyCombo = Array.isArray(cfg.noteHotkey) ? cfg.noteHotkey : [];
+      recording = false;
+      setRecordingUI(false);
     });
 
     // 语言和其它设置一样，只在点「保存」时写入；点关闭则丢弃改动。
@@ -164,16 +408,21 @@
     });
 
     saveBtn.addEventListener('click', async () => {
+      if (recording) await stopRecording(true); // 录制中就结束并保存
       await window.api.setConfig({
         lang: langEn.checked ? 'en' : 'zh',
         tempDir: tempDirInput.value,
         alwaysOnTop: alwaysOnTop.checked,
-        closeToTray: closeTray.checked
+        closeToTray: closeTray.checked,
+        noteHotkey: hotkeyCombo
       });
       window.api.closeSettings();
     });
 
-    closeBtn.addEventListener('click', () => window.api.closeSettings());
+    closeBtn.addEventListener('click', async () => {
+      if (recording) await stopRecording(false);
+      window.api.closeSettings();
+    });
   </script>
 </body>
 </html>

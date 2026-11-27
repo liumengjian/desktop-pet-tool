@@ -224,6 +224,105 @@
     </div>
   </div>
 
+  <!-- 图片排版：批量图片 → 网格排版 docx -->
+  <div id="albumBubble" class="bubble album-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="albumBack" class="bubble-back hidden" data-i18n-title="album.back" title="返回">‹</button>
+        <span id="albumTitle" class="bubble-title" data-i18n="album.title">图片排版</span>
+      </div>
+      <button id="albumClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="albumBody">
+      <div id="albumPickRow" class="docs-actions">
+        <button id="albumPick" class="link-btn" data-i18n="album.pick">选择图片</button>
+        <span id="albumCount" class="face-count">0</span>
+      </div>
+      <div id="albumList" class="face-list"></div>
+
+      <div id="albumOptions">
+        <div class="album-grid-label" data-i18n="album.grid">每页布局</div>
+        <div id="albumGrid" class="album-grid"></div>
+        <div id="albumGridInfo" class="album-grid-info"></div>
+        <div class="album-dir-row">
+          <button id="albumDirH" class="chip active" data-i18n="album.dirH">横向排列</button>
+          <button id="albumDirV" class="chip" data-i18n="album.dirV">纵向排列</button>
+        </div>
+      </div>
+
+      <div id="albumHint" class="docs-hint"></div>
+      <div id="albumActions" class="docs-actions">
+        <span></span>
+        <button id="albumStart" class="primary-btn" data-i18n="album.start" disabled>开始排版</button>
+      </div>
+
+      <div id="albumRun" class="hidden">
+        <div id="albumRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="albumRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="albumRunLabel"></span>
+          <span id="albumRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="albumCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="albumDone" class="hidden">
+        <div id="albumDoneMsg" class="docs-done-msg"></div>
+        <div id="albumResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="albumOpenDir" class="secondary-btn" data-i18n="album.openDir">打开临时文件夹</button>
+          <button id="albumAgain" class="primary-btn" data-i18n="album.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div id="idcardBubble" class="bubble album-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="idcardBack" class="bubble-back hidden" data-i18n-title="idcard.back" title="返回">‹</button>
+        <span id="idcardTitle" class="bubble-title" data-i18n="idcard.title">证件信息提取</span>
+      </div>
+      <button id="idcardClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="idcardBody">
+      <div id="idcardPickRow" class="docs-actions">
+        <button id="idcardPick" class="link-btn" data-i18n="idcard.pick">选择文件</button>
+        <span id="idcardCount" class="face-count">0</span>
+      </div>
+      <div id="idcardList" class="face-list"></div>
+
+      <div id="idcardHint" class="docs-hint"></div>
+      <div id="idcardActions" class="docs-actions">
+        <span></span>
+        <button id="idcardStart" class="primary-btn" data-i18n="idcard.start" disabled>开始提取</button>
+      </div>
+
+      <div id="idcardRun" class="hidden">
+        <div id="idcardRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="idcardRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="idcardRunLabel"></span>
+          <span id="idcardRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="idcardCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="idcardDone" class="hidden">
+        <div id="idcardDoneMsg" class="docs-done-msg"></div>
+        <div id="idcardResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="idcardOpenDir" class="secondary-btn" data-i18n="idcard.openDir">打开临时文件夹</button>
+          <button id="idcardAgain" class="primary-btn" data-i18n="idcard.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 文件粉碎气泡：资源管理器右键带进来的文件 / 文件夹 → 确认 → 随机覆盖后删除 -->
   <div id="shredBubble" class="bubble shred-bubble hidden">
     <div class="bubble-header">
@@ -265,6 +364,46 @@
           <span></span>
           <button id="shredAgain" class="primary-btn" data-i18n="shred.ok">完成</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 屏幕亮度气泡：每台显示器一条亮度（硬件 DDC/CI 优先，失败自动降级为软件调暗）+ 一条色温 -->
+  <div id="dispBubble" class="bubble disp-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <span class="bubble-title" data-i18n="disp.title">屏幕亮度</span>
+      </div>
+      <button id="dispClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="dispBody">
+      <div id="dispScreens" class="chip-row disp-screens"></div>
+
+      <div class="disp-row">
+        <span class="disp-label" data-i18n="disp.brightness">亮度</span>
+        <input id="dispBri" class="disp-range" type="range" min="0" max="100" value="100"
+               autocomplete="off">
+        <span id="dispBriVal" class="disp-val">100%</span>
+      </div>
+
+      <div class="disp-row">
+        <span class="disp-label" data-i18n="disp.tone">色温</span>
+        <input id="dispTone" class="disp-range" type="range" min="0" max="100" value="0"
+               autocomplete="off">
+        <span id="dispToneVal" class="disp-val">6500K</span>
+      </div>
+
+      <div class="chip-row disp-presets">
+        <button id="dispDay" class="chip" data-i18n="disp.day">白天</button>
+        <button id="dispRead" class="chip" data-i18n="disp.read">阅读</button>
+        <button id="dispNight" class="chip" data-i18n="disp.night">夜间</button>
+      </div>
+
+      <div id="dispHint" class="docs-hint"></div>
+
+      <div class="docs-actions">
+        <button id="dispReset" class="link-btn" data-i18n="disp.reset">恢复默认</button>
+        <button id="dispDone" class="secondary-btn" data-i18n="disp.done">完成</button>
       </div>
     </div>
   </div>

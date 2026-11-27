@@ -42,3 +42,7 @@ tools/pdf-sidecar/dist/
 # Python 缓存
 __pycache__/
 *.pyc
+# On-demand Word renderer release archive (upload to COS; keep manifest in source)
+deploy/word-runtime/pack/
+
+.codex

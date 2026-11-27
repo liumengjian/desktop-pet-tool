@@ -1,0 +1,485 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+
+<head>
+  <meta charset="UTF-8">
+  <style>
+    * {
+      margin: 0;
+      padding: 0;
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      user-select: none;
+      touch-action: none;
+    }
+
+    body {
+      background: #000;
+      cursor: crosshair;
+      font: 13px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif;
+    }
+
+    #bg {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+    }
+
+    .shade {
+      position: fixed;
+      background: rgba(0, 0, 0, .4);
+      pointer-events: none;
+    }
+
+    #selection {
+      position: fixed;
+      border: 1px solid #65d9aa;
+      cursor: move;
+      display: none;
+    }
+
+    #size {
+      position: absolute;
+      left: 0;
+      bottom: calc(100% + 7px);
+      padding: 3px 8px;
+      background: #182128e8;
+      color: white;
+      border-radius: 4px;
+      white-space: nowrap;
+      pointer-events: none;
+    }
+
+    .handle {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      background: #fff;
+      border: 1px solid #439f7b;
+      transform: translate(-50%, -50%);
+    }
+
+    [data-edge=nw] {
+      left: 0;
+      top: 0;
+      cursor: nwse-resize;
+    }
+
+    [data-edge=n] {
+      left: 50%;
+      top: 0;
+      cursor: ns-resize;
+    }
+
+    [data-edge=ne] {
+      left: 100%;
+      top: 0;
+      cursor: nesw-resize;
+    }
+
+    [data-edge=e] {
+      left: 100%;
+      top: 50%;
+      cursor: ew-resize;
+    }
+
+    [data-edge=se] {
+      left: 100%;
+      top: 100%;
+      cursor: nwse-resize;
+    }
+
+    [data-edge=s] {
+      left: 50%;
+      top: 100%;
+      cursor: ns-resize;
+    }
+
+    [data-edge=sw] {
+      left: 0;
+      top: 100%;
+      cursor: nesw-resize;
+    }
+
+    [data-edge=w] {
+      left: 0;
+      top: 50%;
+      cursor: ew-resize;
+    }
+
+    #toolbar {
+      position: fixed;
+      display: none;
+      gap: 5px;
+      align-items: center;
+      background: #fff;
+      padding: 6px;
+      border-radius: 7px;
+      box-shadow: 0 3px 14px #0004;
+      cursor: default;
+    }
+
+    button {
+      border: 0;
+      background: #f0f2f4;
+      color: #27333e;
+      border-radius: 4px;
+      padding: 7px 11px;
+      font: inherit;
+      cursor: pointer;
+    }
+
+    button.primary {
+      background: #239d73;
+      color: white;
+    }
+
+    button:disabled {
+      opacity: .5;
+      cursor: wait;
+    }
+
+    #hint {
+      position: fixed;
+      top: 18px;
+      left: 50%;
+      transform: translateX(-50%);
+      max-width: 90%;
+      padding: 8px 16px;
+      border-radius: 7px;
+      background: #182128e8;
+      color: white;
+      pointer-events: none;
+    }
+
+    #selection,
+    #toolbar {
+      z-index: 2;
+    }
+
+    #hint {
+      z-index: 3;
+    }
+  </style>
+</head>
+
+<body>
+  <img id="bg" alt="" draggable="false">
+  <div class="shade" id="top"></div>
+  <div class="shade" id="left"></div>
+  <div class="shade" id="right"></div>
+  <div class="shade" id="bottom"></div>
+  <div id="selection"><span id="size"></span><i class="handle" data-edge="nw"></i><i class="handle" data-edge="n"></i><i
+      class="handle" data-edge="ne"></i><i class="handle" data-edge="e"></i><i class="handle" data-edge="se"></i><i
+      class="handle" data-edge="s"></i><i class="handle" data-edge="sw"></i><i class="handle" data-edge="w"></i></div>
+  <div id="toolbar"><button id="cancel" data-i18n="snip.cancel">取消</button><button id="reset"
+      data-i18n="snip.reselect">重选</button><button id="done" class="primary" data-i18n="snip.done">完成</button></div>
+  <div id="hint" data-i18n="snip.preparing">正在准备截图…</div>
+  <script src="i18n.js"></script>
+  <script>
+    'use strict';
+
+    const invoke = window.__TAURI__.core.invoke;
+    const $ = id => document.getElementById(id);
+    const T = (key, vars) => window.I18N.t(key, vars);
+    const box = $('selection');
+    const toolbar = $('toolbar');
+    const hint = $('hint');
+
+    let payload;
+    let selection = null;
+    let gesture = null;
+    let frame = 0;
+    let ready = false;
+    let busy = false;
+    let loadSequence = 0;
+
+    const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
+    const bounds = () => ({ w: window.innerWidth, h: window.innerHeight });
+
+    function point(e) {
+      const { w, h } = bounds();
+      return { x: clamp(e.clientX, 0, w), y: clamp(e.clientY, 0, h) };
+    }
+
+    function normalized(x1, y1, x2, y2) {
+      return {
+        x: Math.min(x1, x2),
+        y: Math.min(y1, y2),
+        w: Math.abs(x2 - x1),
+        h: Math.abs(y2 - y1)
+      };
+    }
+
+    function physicalRect(rect) {
+      const { w, h } = bounds();
+      const sx = payload.w / w;
+      const sy = payload.h / h;
+      const x = clamp(Math.round(rect.x * sx), 0, payload.w);
+      const y = clamp(Math.round(rect.y * sy), 0, payload.h);
+      const right = clamp(Math.round((rect.x + rect.w) * sx), x, payload.w);
+      const bottom = clamp(Math.round((rect.y + rect.h) * sy), y, payload.h);
+      return { x: payload.x + x, y: payload.y + y, w: right - x, h: bottom - y };
+    }
+
+    function position(el, x, y, w, h) {
+      Object.assign(el.style, {
+        left: x + 'px',
+        top: y + 'px',
+        width: w + 'px',
+        height: h + 'px'
+      });
+    }
+
+    function paint() {
+      frame = 0;
+      const { w, h } = bounds();
+      const r = selection || { x: 0, y: 0, w: 0, h: 0 };
+      position($('top'), 0, 0, w, r.y);
+      position($('left'), 0, r.y, r.x, r.h);
+      position($('right'), r.x + r.w, r.y, w - r.x - r.w, r.h);
+      position($('bottom'), 0, r.y + r.h, w, h - r.y - r.h);
+      box.style.display = selection ? 'block' : 'none';
+      toolbar.style.display = selection && !gesture ? 'flex' : 'none';
+      if (!selection) return;
+      position(box, r.x, r.y, r.w, r.h);
+      const px = physicalRect(r);
+      $('size').textContent = px.w + ' × ' + px.h;
+      $('size').style.bottom = r.y < 32 ? 'auto' : 'calc(100% + 7px)';
+      $('size').style.top = r.y < 32 ? '7px' : 'auto';
+      toolbar.style.left = clamp(r.x + r.w - toolbar.offsetWidth, 8, Math.max(8, w - toolbar.offsetWidth - 8)) + 'px';
+      toolbar.style.top = clamp(r.y + r.h + 12, 8, Math.max(8, h - toolbar.offsetHeight - 8)) + 'px';
+      for (const button of toolbar.querySelectorAll('button')) button.disabled = busy;
+    }
+
+    function schedule() {
+      if (!frame) frame = requestAnimationFrame(paint);
+    }
+
+    function release() {
+      if (gesture) {
+        const id = gesture.id;
+        gesture = null;
+        if (document.body.hasPointerCapture(id)) document.body.releasePointerCapture(id);
+      }
+    }
+
+    function reset() {
+      if (busy) return;
+      release();
+      selection = null;
+      hint.textContent = T('snip.hintDraw');
+      schedule();
+    }
+
+    function clearSession() {
+      ++loadSequence;
+      ready = false;
+      busy = false;
+      release();
+      selection = null;
+      payload = null;
+      $('bg').removeAttribute('src');
+      paint();
+    }
+
+    async function cancel() {
+      if (busy) return;
+      clearSession();
+      try {
+        await invoke('note_cancel');
+      } catch (error) {
+        hint.textContent = T('snip.exitFailed', { err: error });
+      }
+    }
+
+    function back() {
+      if (busy) return;
+      if (selection || gesture) reset();
+      else cancel();
+    }
+
+    document.addEventListener('pointerdown', e => {
+      if (e.button !== 0 || !ready || busy || gesture || toolbar.contains(e.target) || e.detail > 1) return;
+      const p = point(e);
+      const edge = e.target.dataset.edge;
+      gesture = {
+        id: e.pointerId,
+        start: p,
+        rect: selection ? { ...selection } : null,
+        mode: edge ? 'resize' : box.contains(e.target) ? 'move' : 'draw',
+        edge
+      };
+      if (gesture.mode === 'draw') selection = { x: p.x, y: p.y, w: 0, h: 0 };
+      document.body.setPointerCapture(e.pointerId);
+      e.preventDefault();
+      schedule();
+    });
+
+    function update(e) {
+      if (!gesture || gesture.id !== e.pointerId) return;
+      const p = point(e);
+      const g = gesture;
+      const r = g.rect;
+      const { w, h } = bounds();
+      if (g.mode === 'draw') {
+        selection = normalized(g.start.x, g.start.y, p.x, p.y);
+      } else if (g.mode === 'move') {
+        selection = {
+          ...r,
+          x: clamp(r.x + p.x - g.start.x, 0, w - r.w),
+          y: clamp(r.y + p.y - g.start.y, 0, h - r.h)
+        };
+      } else {
+        let x1 = r.x, y1 = r.y, x2 = r.x + r.w, y2 = r.y + r.h;
+        const dx = p.x - g.start.x, dy = p.y - g.start.y;
+        if (g.edge.includes('w')) x1 = clamp(r.x + dx, 0, w);
+        if (g.edge.includes('e')) x2 = clamp(r.x + r.w + dx, 0, w);
+        if (g.edge.includes('n')) y1 = clamp(r.y + dy, 0, h);
+        if (g.edge.includes('s')) y2 = clamp(r.y + r.h + dy, 0, h);
+        selection = normalized(x1, y1, x2, y2);
+      }
+      schedule();
+    }
+
+    document.addEventListener('pointermove', update);
+
+    document.addEventListener('pointerup', e => {
+      if (e.button !== 0 || !gesture || gesture.id !== e.pointerId) return;
+      update(e);
+      release();
+      if (selection.w < 3 || selection.h < 3) selection = null;
+      hint.textContent = selection
+        ? T('snip.hintAdjust')
+        : T('snip.hintDraw');
+      schedule();
+    });
+
+    document.addEventListener('pointercancel', e => {
+      if (gesture && gesture.id === e.pointerId) {
+        selection = gesture.rect;
+        release();
+        schedule();
+      }
+    });
+
+    document.body.addEventListener('lostpointercapture', () => {
+      if (gesture) {
+        selection = gesture.rect;
+        gesture = null;
+        schedule();
+      }
+    });
+
+    async function confirm() {
+      if (!selection || gesture || busy || !ready) return;
+      const rect = physicalRect(selection);
+      if (rect.w < 1 || rect.h < 1) return;
+      busy = true;
+      hint.textContent = T('snip.pasting');
+      schedule();
+      const sequence = loadSequence;
+      try {
+        await invoke('note_confirm', { rect });
+        if (sequence === loadSequence) clearSession();
+      } catch (error) {
+        if (sequence !== loadSequence) return;
+        busy = false;
+        hint.textContent = T('snip.doneFailed', { err: error });
+        schedule();
+      }
+    }
+
+    box.addEventListener('dblclick', e => {
+      if (!e.target.dataset.edge) confirm();
+    });
+
+    document.addEventListener('contextmenu', e => {
+      e.preventDefault();
+      back();
+    });
+
+    document.addEventListener('keydown', e => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        back();
+      } else if (e.key === 'Enter') {
+        e.preventDefault();
+        confirm();
+      }
+    });
+
+    $('cancel').addEventListener('click', cancel);
+    $('reset').addEventListener('click', reset);
+    $('done').addEventListener('click', confirm);
+
+    window.addEventListener('resize', () => {
+      if (selection) {
+        const { w, h } = bounds();
+        selection.w = Math.min(selection.w, w);
+        selection.h = Math.min(selection.h, h);
+        selection.x = clamp(selection.x, 0, w - selection.w);
+        selection.y = clamp(selection.y, 0, h - selection.h);
+      }
+      schedule();
+    });
+
+    async function init() {
+      const sequence = ++loadSequence;
+      ready = false;
+      busy = false;
+      release();
+      selection = null;
+      payload = null;
+      $('bg').removeAttribute('src');
+      paint();
+      try {
+        const [cfg, snip] = await Promise.all([
+          invoke('config_get').catch(() => null),
+          invoke('note_get_snip')
+        ]);
+        if (sequence !== loadSequence) return;
+        window.I18N.setLang((cfg && cfg.lang) || 'zh');
+        // A prewarmed hidden window normally has no screenshot yet.
+        if (!snip) return;
+        payload = snip;
+        $('bg').src = payload.image;
+        await $('bg').decode();
+        if (sequence !== loadSequence) return;
+        hint.textContent = T('snip.hintDraw');
+        paint();
+        // Hidden WebViews can suspend RAF. Yield once without a fixed delay.
+        await new Promise(resolve => setTimeout(resolve, 0));
+        if (sequence !== loadSequence) return;
+        ready = true;
+        await invoke('note_snip_ready');
+      } catch (error) {
+        if (sequence !== loadSequence) return;
+        ready = false;
+        hint.textContent = T('snip.loadFailed', { err: error });
+        if (payload) {
+          try { await invoke('note_snip_ready'); } catch { }
+        }
+      }
+    }
+
+    async function boot() {
+      // Register first so a capture during prewarming cannot lose its refresh.
+      await window.__TAURI__.event.listen('snip-refresh', init);
+      if (loadSequence === 0) await init();
+    }
+    boot().catch(error => {
+      hint.textContent = T('snip.loadFailed', { err: error });
+    });
+  </script>
+</body>
+
+</html>

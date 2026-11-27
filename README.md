@@ -295,7 +295,7 @@ cargo run --offline --quiet -- compress <文件> small   # 单文件压缩直测
 
 ## 实现要点
 
-- **纯 Rust，不依赖本机 Office / WPS / LibreOffice / PDFium**：OOXML 与 CFB 自己解包取字，PDF 自己排版与栅格化，内置 Noto Sans SC 子集字体
+- **无需本机 Office / WPS**：Word（DOC/DOCX）→ PDF 首次从 COS 下载独立 LibreOffice 排版引擎，保留原文档字体、页面设置、表格和页眉页脚，之后离线使用；部署与上传清单见 [Word 引擎说明](deploy/word-runtime/README.md)。其他转换继续使用原有实现。
 - **旧版 `.doc`**：读 CFB 的 `WordDocument` / `0Table` / `1Table`，按 `PlcPcd` 分片取字，处理域代码、单元格与段落控制符后转结构块
 - **文档交互全部在球上**：主窗口本身 420×620，但用 `SetWindowRgn` 只保留右下角可视区域，球的位置与原来一致；展开气泡时只放大可点击区域
 - **事件投递**：文档进度 / 完成事件发往主窗口（`docs-progress` / `docs-done`），不再有独立的 `docs` 窗口

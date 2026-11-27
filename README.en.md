@@ -294,7 +294,7 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 
 ## Implementation notes
 
-- **Pure Rust, no dependency on a local Office / WPS / LibreOffice / PDFium**: OOXML and CFB are unpacked and parsed in-house, PDF layout and rasterisation are in-house, and a Noto Sans SC subset is embedded
+- **No local Office / WPS required**: Word (DOC/DOCX) → PDF downloads a standalone LibreOffice layout engine from COS on first use and caches it for offline conversion. It preserves document fonts, page settings, tables, headers and footers. See [runtime deployment](deploy/word-runtime/README.md). Other converters retain their existing implementations.
 - **Legacy `.doc`**: reads `WordDocument` / `0Table` / `1Table` out of the CFB container, extracts text through `PlcPcd` pieces, handles field codes, table cells and paragraph control characters, then emits structured blocks
 - **All document interaction stays on the ball**: the main window is 420×620, but `SetWindowRgn` keeps only the visible region at the bottom right, so the ball sits exactly where it used to; expanding a bubble only enlarges the clickable region
 - **Event routing**: document progress / done events go to the main window (`docs-progress` / `docs-done`); there is no separate `docs` window any more

@@ -117,12 +117,9 @@ body {
 /* 视口宽度兜底：气泡右侧固定贴边 22px，宽度都是写死的 px。一旦 CSS 视口被压小
    （系统缩放 ≠ 100%、WebView2 页面缩放、DPI 虚拟化），宽气泡就会从左侧溢出，
    被 html/body 的 overflow:hidden 齐边裁掉。这里把上限压到「视口宽 − 右侧 22 − 左侧 4」：
-   空间不够时只变窄折行，绝不再裁字。（根因修复见 renderer.js 的 fitWindowToDesign） */
-.docs-bubble,
-.face-bubble,
-.wm-bubble,
-.fs-bubble,
-.shred-bubble {
+   空间不够时只变窄折行，绝不再裁字。（根因修复见 renderer.js 的 fitWindowToDesign）
+   直接挂在 .bubble 基类上，新加的气泡自动继承，不必再往名单里逐个登记。 */
+.bubble {
   max-width: calc(100vw - 26px);
 }
 
@@ -611,7 +608,7 @@ body {
 
 /* ===== 图片水印去除气泡：选图 → 画笔 / 框选 mask → 模型修复 ===== */
 .wm-bubble {
-  width: 380px;
+  width: 460px;
   padding: 12px 14px 14px;
 }
 .wm-bubble .bubble-title { font-size: 12px; }
@@ -651,7 +648,7 @@ body {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 220px;
+  height: 320px;
 }
 .wm-canvas {
   position: absolute;
@@ -849,3 +846,95 @@ body {
   line-height: 1.5;
   color: #666;
 }
+
+/* ===== 图片转 Word 气泡 ===== */
+.album-bubble {
+  width: 340px;
+  padding: 12px 14px 14px;
+}
+.album-bubble .face-list { max-height: 96px; }
+.album-grid-label {
+  font-size: 11px;
+  color: #666;
+  margin: 8px 0 6px;
+}
+.album-grid {
+  display: grid;
+  grid-template-columns: repeat(10, 1fr);
+  gap: 3px;
+  width: 190px;
+}
+.album-grid-cell {
+  height: 16px;
+  padding: 0;
+  border: 1px solid #e3e3e3;
+  border-radius: 3px;
+  background: #f7f7f7;
+  cursor: pointer;
+}
+.album-grid-cell.active {
+  background: #444;
+  border-color: #444;
+}
+.album-grid-info {
+  font-size: 11px;
+  color: #888;
+  margin: 6px 0;
+}
+.album-dir-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+/* ===== 屏幕亮度气泡 ===== */
+.disp-bubble {
+  width: 330px;
+  padding: 12px 14px 14px;
+}
+.disp-bubble .bubble-title { font-size: 12px; }
+
+.disp-screens { margin-top: 0; }
+.disp-screens .chip { padding: 3px 9px; }
+
+.disp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.disp-label {
+  flex: none;
+  width: 30px;
+  font-size: 11px;
+  color: #555;
+}
+/* 原生 range 滑块：轨道与圆点都自己画，跟气泡的圆角风格一致 */
+.disp-range {
+  flex: 1;
+  min-width: 0;
+  height: 4px;
+  -webkit-appearance: none;
+  appearance: none;
+  border-radius: 2px;
+  background: #e4e4e4;
+  outline: none;
+}
+.disp-range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  background: #444;
+  cursor: pointer;
+}
+.disp-range:disabled { opacity: 0.5; }
+.disp-val {
+  flex: none;
+  width: 46px;
+  text-align: right;
+  font-size: 10px;
+  color: #888;
+  font-variant-numeric: tabular-nums;
+}
+.disp-presets { margin-top: 10px; }
