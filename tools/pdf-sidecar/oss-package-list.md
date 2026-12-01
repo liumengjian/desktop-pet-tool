@@ -90,7 +90,7 @@ https://<你的OSS域名>/pdfconv/
 
 | 项 | 值 |
 | --- | --- |
-| 下载 URL | `https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/v0.5.13-1/site-packages.zip` |
+| 下载 URL | `https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/v0.5.13-1/site-packages.zip` |
 | SHA-256（小写） | `76f345772198a6a86ec7cc171d33adcf5e95c2105c0a54ff8c8133878ee4b012` |
 | 版本标签 | `v0.5.13-1` |
 | 包体 | 58.8MB（zip）；解压后 site-packages 166.7MB |

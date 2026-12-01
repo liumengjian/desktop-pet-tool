@@ -20,7 +20,7 @@ use super::zip_min;
 
 /// 依赖包下载地址（腾讯云 COS，公开直链）。
 const DEPS_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/v0.5.13-1/site-packages.zip";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/v0.5.13-1/site-packages.zip";
 /// 依赖版本标签：同时用作缓存目录名；升级依赖就换新标签，旧缓存不混用。
 const DEPS_VERSION: &str = "v0.5.13-1";
 /// 依赖包 SHA-256（小写十六进制），下载后逐字节比对，防损坏 / 被替换。

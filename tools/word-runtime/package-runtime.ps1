@@ -68,7 +68,7 @@ Move-Item -LiteralPath $buildingArchive -Destination $archive -Force
 $sha = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash.ToLower()
 $manifest = [ordered]@{
     tag=$tag
-    url="https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/word-runtime/pack/$zipName"
+    url="https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/word-runtime/pack/$zipName"
     sha256=$sha
     bytes=(Get-Item -LiteralPath $archive).Length
     entrypoint='program/soffice.com'

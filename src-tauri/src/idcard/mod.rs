@@ -13,13 +13,23 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 const TIMEOUT_SECS: u64 = 1200;
+
+/// 进度分段：模型下载/加载 0~15%，OCR 识别 15~95%，出表 95~100%。
+/// 早前是 20 / 20+0.75，两处弊病：20% 恰好是「模型就绪」的终点，看起来像卡死；
+/// 而 95~100 从来没被上报，最后一格永远到不了。
+const MODEL_END: f32 = 15.0;
+const OCR_START: f32 = 15.0;
+const OCR_END: f32 = 95.0;
+const SHEET_START: f32 = 95.0;
+/// 轮询 sidecar 进度的间隔；150ms 会让细粒度 tick 被吞掉一半。
+const POLL_MS: u64 = 100;
 
 pub const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "gif",
@@ -361,7 +371,7 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
     emit_progress(app, 0.0, &tr("准备中", "Preparing"), "");
 
     let ready = models::ensure(app, &|pct, label| {
-        emit_progress(app, pct * 0.2, label, "");
+        emit_progress(app, pct * MODEL_END / 100.0, label, "");
     })?;
 
     let root = crate::docs::sidecar_pdf::resolve_root(app)
@@ -412,14 +422,17 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
     cmd.env("PDFCONV_SITE_PACKAGES", &site);
     cmd.env("FACE_DEPS", &ready.deps);
     cmd.env_remove("PYTHONPATH");
-    crate::proc::hide_console(&mut cmd);
+    crate::proc::hide_console_low_priority(&mut cmd);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| format!("{}: {}", tr("启动识别引擎失败", "Failed to start engine"), e))?;
 
     let stdout = child.stdout.take();
-    let app_reader = app.clone();
+    // 读取线程只把最新进度写进共享状态，由主工作线程轮询转发事件，
+    // 避免子线程直接 emit 在部分环境下事件不到达前端。
+    let latest = Arc::new(Mutex::<Option<(f32, String, String)>>::new(None));
+    let latest_reader = latest.clone();
     let reader = std::thread::spawn(move || {
         let mut final_msg: Option<LineMsg> = None;
         let mut rows: Vec<CardRow> = Vec::new();
@@ -430,8 +443,9 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
                     continue;
                 };
                 if msg.t == "p" {
-                    let pct = 20.0 + msg.pct * 0.75;
-                    emit_progress(&app_reader, pct, &msg.label, &msg.name);
+                    let pct = OCR_START + msg.pct.clamp(0.0, 1.0) * (OCR_END - OCR_START);
+                    *latest_reader.lock().unwrap() =
+                        Some((pct, msg.label.clone(), msg.name.clone()));
                 } else if msg.t == "rows" {
                     rows = msg.rows;
                 } else if msg.t == "done" {
@@ -470,6 +484,9 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
             let _ = child.wait();
             break;
         }
+        if let Some((pct, label, name)) = latest.lock().unwrap().take() {
+            emit_progress(app, pct, &label, &name);
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
@@ -478,7 +495,7 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
                     let _ = child.wait();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(POLL_MS));
             }
             Err(e) => return Err(format!("等待识别进程失败: {}", e)),
         }
@@ -486,6 +503,9 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
 
     let (final_msg, rows) = reader.join().unwrap_or((None, Vec::new()));
     let _ = err_thread.join();
+    if let Some((pct, label, name)) = latest.lock().unwrap().take() {
+        emit_progress(app, pct, &label, &name);
+    }
     let _ = std::fs::remove_file(&list);
 
     if cancelled {
@@ -536,10 +556,12 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
         ]);
     }
 
+    emit_progress(app, SHEET_START, &tr("生成表格", "Writing sheet"), "");
     crate::docs::office_write::rows_to_xlsx(&table, tr("证件信息", "Cards").as_str(), &out)?;
     if !out.exists() {
         return Err(tr("提取产物缺失", "Output file is missing").to_string());
     }
+    emit_progress(app, 100.0, &tr("完成", "Done"), "");
 
     let count = rows.len();
     let outputs = vec![OutputItem {
@@ -562,4 +584,28 @@ fn run_job(app: &AppHandle, files: &[String], outdir: &Path) -> Result<DonePaylo
         outputs,
         rows: count,
     })
+}
+
+#[cfg(test)]
+mod progress_parse_tests {
+    use super::*;
+
+    #[test]
+    fn parses_progress_line() {
+        let line = r#"{"t": "p", "pct": 0.16666666666666666, "label": "识别中", "name": "b02.jpg"}"#;
+        let m: LineMsg = serde_json::from_str(line).unwrap();
+        assert_eq!(m.t, "p");
+        assert!((m.pct - 0.1666667).abs() < 1e-5);
+        assert_eq!(m.name, "b02.jpg");
+        assert!(m.rows.is_empty());
+    }
+
+    #[test]
+    fn parses_done_line_without_rows() {
+        let line = r#"{"t": "done", "status": "ok", "message": ""}"#;
+        let m: LineMsg = serde_json::from_str(line).unwrap();
+        assert_eq!(m.t, "done");
+        assert_eq!(m.status, "ok");
+        assert!(m.rows.is_empty());
+    }
 }

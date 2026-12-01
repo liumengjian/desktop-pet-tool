@@ -14,9 +14,9 @@ tauri-plugin-autostart = "2"
 tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-reqwest = { version = "0.12", features = ["rustls-tls", "stream"], default-features = false }
+reqwest = { version = "0.12", features = ["rustls-tls", "stream", "json"], default-features = false }
 clipboard-rs = "0.3"
-windows = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_NetManagement", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_ColorSystem", "Win32_Devices_Display", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_RestartManager", "Win32_System_DataExchange", "Win32_System_Memory"] }
+windows = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_NetworkManagement_NetManagement", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging", "Win32_UI_Shell", "Win32_UI_Shell_Common", "Win32_UI_ColorSystem", "Win32_Devices_Display", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_System_Registry", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_Security", "Win32_System_Pipes", "Win32_System_IO", "Win32_System_RestartManager", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_SystemInformation", "Win32_Globalization"] }
 windows-core = "0.59"
 futures-util = "0.3"
 url = "2"
@@ -25,6 +25,8 @@ image = { version = "0.25.6", default-features = false, features = ["png", "jpeg
 flate2 = "1"
 sha2 = "0.10"
 hex = "0.4"
+base64 = "0.22"
+ed25519-dalek = "2"
 lopdf = "0.36.0"
 encoding_rs = "0.8"
 # 旧版 .doc 是 OLE 复合文档（CFB）容器，需要读流

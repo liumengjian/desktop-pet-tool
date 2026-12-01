@@ -27,7 +27,7 @@ use tauri::AppHandle;
 const TAG: &str = "v1";
 /// COS 上的模型目录（公开读直链，无签名）。
 const BASE_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/face-models/pack";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/face-models/pack";
 
 const DET_NAME: &str = "det_10g.onnx";
 const REC_NAME: &str = "w600k_r50.onnx";

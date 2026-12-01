@@ -39,7 +39,7 @@ pwsh -File tools/face-models/package-models.ps1 `
 
 | 项 | 说明 |
 | --- | --- |
-| COS 基址 | 应用里写死为 `https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/face-models/pack`，改目录要同步改 `models.rs` 的 `BASE_URL` |
+| COS 基址 | 应用里写死为 `https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/face-models/pack`，改目录要同步改 `models.rs` 的 `BASE_URL` |
 | 4 个文件的 sha256 | 以本脚本生成的 `manifest.json` 为准，不要手填 |
 | 读权限 | 必须公开读（不带签名），应用用匿名 GET |
 | `Content-Length` | 应用按清单里的 `bytes` 显示下载进度；COS 需返回真实长度（默认满足） |
@@ -50,7 +50,7 @@ pwsh -File tools/face-models/package-models.ps1 `
 
 ```powershell
 # 上传后直接拉一遍，确认可匿名读、长度与哈希与清单一致
-$base = 'https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/face-models/pack'
+$base = 'https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/face-models/pack'
 Invoke-WebRequest "$base/manifest.json" -UseBasicParsing | Select-Object -ExpandProperty Content
 ```
 

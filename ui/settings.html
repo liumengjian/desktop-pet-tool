@@ -9,6 +9,8 @@
       padding: 12px 24px;
       background: #f7f6fa;
       color: #333;
+      /* 高度由脚本量出来交给窗口，页面自身绝不再出现滚动条 */
+      overflow: hidden;
     }
     .field { margin-bottom: 18px; }
     label { display: block; font-size: 12px; color: #888; margin-bottom: 6px; }
@@ -151,6 +153,8 @@
 
   <script src="i18n.js"></script>
   <script>
+    // 屏蔽 WebView2 浏览器默认右键菜单（返回/刷新/另存为/打印/检查等）
+    document.addEventListener('contextmenu', e => e.preventDefault());
     // Tauri 桥接层（接口保持 window.api.* 不变）
     window.api = {
       getConfig: () => window.__TAURI__.core.invoke('config_get'),
@@ -159,7 +163,9 @@
       closeSettings: () => window.__TAURI__.core.invoke('close_settings'),
       // 通知后台暂停 / 恢复截图监听，避免录制时被自己的快捷键截屏
       setHotkeyRecording: (active) =>
-        window.__TAURI__.core.invoke('note_set_hotkey_recording', { active: !!active })
+        window.__TAURI__.core.invoke('note_set_hotkey_recording', { active: !!active }),
+      // 按内容高度调整窗口：内容多高窗口就多高，永远不出竖向滚动条
+      fitSettings: (height) => window.__TAURI__.core.invoke('settings_fit', { height })
     };
 
     const tempDirInput = document.getElementById('tempDir');
@@ -399,7 +405,25 @@
       hotkeyCombo = Array.isArray(cfg.noteHotkey) ? cfg.noteHotkey : [];
       recording = false;
       setRecordingUI(false);
+      // 文案落定后再量一次：英文/中文行数不同，高度的差异就在这里
+      fitSettingsWindow();
     });
+
+    // ===== 窗口高度跟随内容 =====
+    // 高度来源只有 scrollHeight 一个，窗口比内容矮就永远不会出现滚动条；
+    // 用 ResizeObserver 兜住「录制提示出现/消失」这类动态变化。
+    let fitTimer = null;
+    function fitSettingsWindow() {
+      clearTimeout(fitTimer);
+      fitTimer = setTimeout(() => {
+        const h = Math.ceil(document.documentElement.scrollHeight) + 2;
+        window.api.fitSettings(h).catch(() => {});
+      }, 40);
+    }
+    if (window.ResizeObserver) new ResizeObserver(fitSettingsWindow).observe(document.body);
+    document.addEventListener('DOMContentLoaded', fitSettingsWindow);
+    window.addEventListener('load', fitSettingsWindow);
+    if (document.fonts && document.fonts.ready) document.fonts.ready.then(fitSettingsWindow).catch(() => {});
 
     // 语言和其它设置一样，只在点「保存」时写入；点关闭则丢弃改动。
     browseBtn.addEventListener('click', async () => {

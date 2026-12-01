@@ -200,6 +200,11 @@ fn desktop_bounds() -> (i32, i32, i32, i32) {
 
 /// 进入截屏模式：先抓整屏作为选区背景暂存，再打开全屏无边框选区窗。
 pub fn enter_snip(app: &AppHandle) {
+    // 未激活：快捷键/右键都进不了截图便签
+    if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
+        crate::license::notify_unlicensed(app);
+        return;
+    }
     let state = app.state::<NoteState>();
     if state.entering.swap(true, Ordering::SeqCst) { return; }
     if let Some(window) = app.get_webview_window("snip") {

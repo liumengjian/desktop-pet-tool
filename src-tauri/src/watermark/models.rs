@@ -30,7 +30,7 @@ use tauri::AppHandle;
 const TAG: &str = "v1";
 /// COS 上的模型目录（公开读直链，无签名）。
 const BASE_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/watermark-models/pack";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/watermark-models/pack";
 
 const MODEL_NAME: &str = "inpainting_lama.onnx";
 
@@ -41,7 +41,7 @@ const MANIFEST_JSON: &str = include_str!("../../../deploy/watermark-models/manif
 /// onnxruntime 包与「人脸比对」共用同一份压缩包，常量记录其清单，供回退下载时校验。
 const DEPS_ZIP: &str = "face-deps-v1.zip";
 const DEPS_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/face-models/pack/face-deps-v1.zip";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/face-models/pack/face-deps-v1.zip";
 const DEPS_SHA256: &str = "2d97a7ed24da07f879563eb24885c7840c46b6f6c19be8f4da134e1836d67b42";
 const DEPS_BYTES: u64 = 17770995;
 

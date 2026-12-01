@@ -1,0 +1,431 @@
+:root {
+  --bg: #f7f6fa;
+  --card: #ffffff;
+  --line: #e4e4e6;
+  --text: #333333;
+  --sub: #888888;
+  /* 沿用气泡框的黑白灰：主按钮深灰，不用紫色 */
+  --accent: #444444;
+  --accent-weak: #f2f2f2;
+  --ok: #3a9d5d;
+  --warn: #b06a12;
+  --bad: #d9534f;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  height: 100%;
+  margin: 0;
+}
+
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.5 "Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", sans-serif;
+  overflow: hidden;
+}
+
+.hidden { display: none !important; }
+
+/* ---------- 卡片视图（激活 / 登录） ---------- */
+.card {
+  margin: 18px;
+  padding: 18px 20px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.card-sub {
+  margin: 0;
+  color: var(--sub);
+  font-size: 12px;
+}
+
+.fp-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 10px;
+  background: var(--accent-weak);
+  border-radius: 8px;
+  font-size: 12px;
+}
+
+.fp-label { color: var(--sub); }
+
+.fp-val {
+  font-family: Consolas, "Courier New", monospace;
+  letter-spacing: .5px;
+  color: var(--accent);
+  user-select: all;
+}
+
+.msg {
+  min-height: 16px;
+  font-size: 12px;
+  color: var(--bad);
+}
+
+.msg.ok { color: var(--ok); }
+
+.card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--sub);
+}
+
+/* ---------- 控件 ---------- */
+.input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: #fff;
+  color: var(--text);
+  font: inherit;
+  outline: none;
+  transition: border-color .15s, box-shadow .15s;
+}
+
+.input:focus {
+  border-color: #8a8a8a;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, .06);
+}
+
+.btn {
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  font: inherit;
+  cursor: pointer;
+  transition: filter .15s, background .15s;
+  white-space: nowrap;
+}
+
+.btn:hover { filter: brightness(.96); }
+.btn:active { filter: brightness(.9); }
+.btn:disabled { opacity: .55; cursor: not-allowed; }
+
+.btn.primary {
+  background: var(--accent);
+  color: #fff;
+}
+
+.btn.ghost {
+  background: #fff;
+  border-color: var(--line);
+  color: var(--text);
+}
+
+.btn.sm { height: 28px; padding: 0 10px; font-size: 12px; }
+.btn.xs { height: 22px; padding: 0 8px; font-size: 11px; }
+.btn.tiny { height: 22px; padding: 0 8px; font-size: 11px; }
+
+/* ---------- 激活码管理 ---------- */
+.pane {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: var(--card);
+  border-bottom: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+.pane-head strong { font-size: 14px; }
+
+.badge {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--accent-weak);
+  color: #777;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.grow { flex: 1 1 auto; }
+
+.search { width: 180px; }
+.select { width: 104px; padding: 0 6px; }
+
+.table-area {
+  position: relative;
+  flex: 1 1 auto;
+  display: flex;
+  min-height: 0;
+}
+
+.table-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  overflow: auto;
+  background: var(--card);
+}
+
+/* 加载态：表格上盖一层白雾 + 居中转圈（初始进入 / 点刷新时用）。
+   top 让出粘性表头，刷新时列名不跟着闪掉 */
+.loading {
+  position: absolute;
+  inset: 34px 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  background: rgba(255, 255, 255, .92);
+  color: var(--sub);
+  font-size: 12px;
+  z-index: 3;
+}
+
+.spin {
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  border: 2px solid #dcdcdc;
+  border-top-color: #666;
+  border-radius: 50%;
+  animation: spin .7s linear infinite;
+}
+
+/* 按钮里的转圈小一号，和文字基线对齐 */
+.btn .spin {
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  vertical-align: -2px;
+}
+
+.btn.busy { pointer-events: none; }
+
+@keyframes spin { to { transform: rotate(360deg); } }
+
+.tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.tbl thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  padding: 8px 10px;
+  text-align: left;
+  font-weight: 600;
+  color: #777;
+  background: #fafafa;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+
+.tbl thead th.op-col { text-align: right; }
+
+.tbl tbody td {
+  padding: 7px 10px;
+  border-bottom: 1px solid #f0f0f0;
+  vertical-align: middle;
+}
+
+/* 状态列绝对不换行：中文窄列很容易被压成「已使 / 用」两行 */
+.tbl tbody td.status-col { white-space: nowrap; }
+
+.tbl tbody tr:hover { background: #fafafa; }
+
+.mono {
+  font-family: Consolas, "Courier New", monospace;
+  letter-spacing: .3px;
+  user-select: all;
+}
+
+.status {
+  display: inline-block;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.status.unused { background: #eef7f2; color: var(--ok); }
+.status.used { background: #f0f0f0; color: #666; }
+.status.revoked { background: #fdeeee; color: var(--bad); }
+
+/* 操作列：正常 td（表格语义不能丢，否则行高和分隔线会错位），
+   里面再放一个 inline-flex 的按钮组，统一右对齐 */
+.op-cell {
+  text-align: right;
+  white-space: nowrap;
+  min-width: 116px;
+}
+
+.op {
+  display: inline-flex;
+  gap: 6px;
+  align-items: center;
+  vertical-align: middle;
+}
+
+.op .btn { flex: 0 0 auto; }
+
+.empty {
+  position: absolute;
+  inset: 44px 0 auto;
+  text-align: center;
+  color: var(--sub);
+  padding: 30px;
+}
+
+.pane-foot {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 14px;
+  background: var(--card);
+  border-top: 1px solid var(--line);
+  flex: 0 0 auto;
+}
+
+/* ---------- 新建表单（浮在表格上的小面板） ---------- */
+/* 半透明遮罩：表单浮在表格上时把下面的行压暗，避免"两个界面叠在一起"的混乱感 */
+.mask {
+  position: absolute;
+  inset: 0;
+  background: rgba(0, 0, 0, .14);
+  z-index: 4;
+}
+
+.sheet {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 520px;
+  max-width: calc(100vw - 40px);
+  padding: 18px 20px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .16);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  z-index: 5;
+}
+
+.sheet-title { font-size: 14px; }
+
+/* 新建表单里的消息行：没文字时不占高度、也不占 gap，底部才不会留一大块空白 */
+#new-msg {
+  min-height: 0;
+}
+#new-msg:empty { display: none; }
+
+.tip {
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--sub);
+  margin-top: -6px;
+}
+
+.sheet-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px 14px;
+}
+
+.sheet-grid .span2 { grid-column: span 2; }
+
+.sheet-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.codes-out {
+  max-height: 140px;
+  overflow: auto;
+  padding: 10px;
+  background: var(--accent-weak);
+  border-radius: 8px;
+  font-family: Consolas, "Courier New", monospace;
+  font-size: 12px;
+  user-select: all;
+  white-space: pre;
+}
+
+/* ---------- 轻提示（生成成功之类，不打断操作） ---------- */
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: 58px;
+  transform: translateX(-50%);
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(40, 40, 40, .92);
+  color: #fff;
+  font-size: 12px;
+  white-space: nowrap;
+  z-index: 7;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity .18s ease-out;
+}
+
+.toast.show { opacity: 1; }
+
+/* ---------- 二次确认小面板 ---------- */
+.confirm {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  width: 340px;
+  max-width: calc(100vw - 40px);
+  padding: 16px 18px 14px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  box-shadow: 0 18px 48px rgba(0, 0, 0, .16);
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  z-index: 6;
+}
+
+.confirm-text {
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}

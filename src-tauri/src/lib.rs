@@ -41,6 +41,7 @@ const MAIN_H: f64 = 620.0;
 
 mod album;
 mod idcard;
+mod license;
 mod note;
 mod cleanup;
 mod display;
@@ -83,6 +84,9 @@ struct Config {
     /// 屏幕亮度 / 色温：按显示器设备名记住上次的设定，启动时补回。
     #[serde(default)]
     screen_levels: Vec<display::ScreenLevel>,
+    /// 激活服务地址；留空用 license 模块里的默认值。
+    #[serde(default)]
+    api_base: String,
 }
 
 fn default_lang() -> String {
@@ -120,6 +124,7 @@ impl Default for Config {
             album_dir: default_album_dir(),
             note_hotkey: Vec::new(),
             screen_levels: Vec::new(),
+            api_base: String::new(),
         }
     }
 }
@@ -168,6 +173,9 @@ struct MenuHandles {
     clean: MenuItem<tauri::Wry>,
     autostart: CheckMenuItem<tauri::Wry>,
     settings: MenuItem<tauri::Wry>,
+    /// 只有右键悬浮球的菜单会构建这两项（托盘菜单没有），所以是 Option
+    admin_login: Option<MenuItem<tauri::Wry>>,
+    admin_codes: Option<MenuItem<tauri::Wry>>,
     quit: MenuItem<tauri::Wry>,
 }
 
@@ -192,9 +200,30 @@ impl MenuHandles {
         let _ = self.clean.set_text(i18n::t("清理临时文件夹", "Clean temp folder"));
         let _ = self.autostart.set_text(i18n::t("开机自启动", "Launch at login"));
         let _ = self.settings.set_text(i18n::t("设置", "Settings"));
+        if let Some(l) = &self.admin_login {
+            let _ = l.set_text(i18n::t("管理员登录", "Admin sign in"));
+        }
+        if let Some(c) = &self.admin_codes {
+            let _ = c.set_text(i18n::t("激活码管理", "Activation codes"));
+        }
         let _ = self.quit.set_text(i18n::t("退出", "Quit"));
     }
+
+    /// 激活成功后就地打开被置灰的工具项（不重建菜单，避免托盘卡死）
+    fn set_licensed(&self, on: bool) {
+        for item in [
+            &self.paste, &self.docs, &self.watermark, &self.note, &self.face, &self.album,
+            &self.idcard, &self.junk, &self.large, &self.cdrive, &self.display, &self.open,
+            &self.clean, &self.settings,
+        ] {
+            let _ = item.set_enabled(on);
+        }
+    }
 }
+
+/// 「点激活码管理 → 未登录 → 走气泡登录 → 登录成功自动打开管理窗口」
+static ADMIN_LOGIN_THEN_CODES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
 
 fn config_path(app: &AppHandle) -> std::path::PathBuf {
     let dir = app.path().app_config_dir().unwrap_or_default();
@@ -207,7 +236,40 @@ fn load_config(app: &AppHandle) -> Config {
             return c;
         }
     }
-    Config::default()
+    // 全新安装（或配置损坏）：按这台电脑的系统语言定一次默认界面语言，然后落盘。
+    // 只在「没有配置文件」时探测，之后一律以 config.json 里的 lang 为准，
+    // 否则用户在设置里改成英文，下次启动又会被系统语言改回去。
+    let mut cfg = Config::default();
+    cfg.lang = detect_system_lang();
+    save_config(app, &cfg);
+    cfg
+}
+
+/// 判断系统语言：先看当前用户的 UI 语言，再看区域格式，都没命中才给英文。
+/// 「英文系统 + 中文区域」的国内装机很常见，只看 UI 语言会判错。
+fn detect_system_lang() -> String {
+    use windows::Win32::Globalization::{GetUserDefaultLocaleName, GetUserDefaultUILanguage};
+
+    let ui_lang = unsafe { GetUserDefaultUILanguage() };
+    // LANGID 低 10 位是主语言：0x04 = 中文（简/繁都算）
+    let primary = ui_lang & 0x03FF;
+    let is_zh_ui = primary == 0x04;
+
+    let mut buf = [0u16; 128];
+    let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+    let locale = if n > 0 {
+        String::from_utf16_lossy(&buf[..(n as usize).saturating_sub(1)])
+    } else {
+        String::new()
+    };
+    let is_zh_locale = locale.to_ascii_lowercase().starts_with("zh");
+
+    let lang = if is_zh_ui || is_zh_locale { "zh" } else { "en" };
+    eprintln!(
+        "[dpt] 语言探测 ui_lang=0x{:04X} locale={} -> {}",
+        ui_lang, locale, lang
+    );
+    lang.to_string()
 }
 
 pub(crate) fn save_config(app: &AppHandle, cfg: &Config) {
@@ -651,9 +713,14 @@ impl Drop for MenuDelayGuard {
 fn open_context_menu(window: tauri::WebviewWindow) {
     // 不要复用托盘菜单实例：Windows 上一个原生菜单只能属于一个宿主，
     // 托盘菜单与窗口弹出菜单共用同一个 Menu 会导致托盘右键菜单异常。
-    let app = window.app_handle();
+    let app = window.app_handle().clone();
     let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-    if let Ok((menu, _)) = build_menu(app, &cfg) {
+    // 未激活时右键球不弹菜单，只出「请输入激活码」提示
+    if !license::is_licensed(&app.state::<license::LicenseState>()) {
+        license::notify_unlicensed(&app);
+        return;
+    }
+    if let Ok((menu, _)) = build_menu(&app, &cfg, true) {
         // popup_menu 在 Windows 上是阻塞调用，退出时菜单已关闭。
         let guard = MenuDelayGuard::instant();
         let _ = window.popup_menu(&menu);
@@ -697,7 +764,24 @@ pub(crate) fn set_neutral_titlebar(hwnd: isize) {
 }
 
 #[tauri::command]
-async fn open_settings_command(app: AppHandle) {
+fn settings_fit(app: AppHandle, height: f64) {
+    // 前端量出 document.documentElement.scrollHeight 后调这里。
+    // 只调高度不动位置：内容比窗口高才长高，永远不会出现竖向滚动条。
+    let Some(w) = app.get_webview_window("settings") else {
+        return;
+    };
+    let (_sx, _sy, _sw, sh) = monitor_from_point();
+    let max_h = (sh as f64 - 48.0).max(320.0);
+    let h = height.clamp(320.0, max_h);
+    let _ = w.set_size(tauri::LogicalSize::new(SETTINGS_W, h));
+}
+
+#[tauri::command]
+async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置：语言已在首次启动时按系统自动判定，用户不需要进来改
+    if !license::is_licensed(&app.state::<license::LicenseState>()) {
+        license::notify_unlicensed(&app);
+        return;
+    }
     if let Some(w) = app.get_webview_window("settings") {
         #[cfg(target_os = "windows")]
         if let Ok(h) = w.hwnd() {
@@ -748,6 +832,149 @@ fn close_settings(app: AppHandle) {
     if let Some(w) = app.get_webview_window("settings") {
         let _ = w.close();
     }
+}
+
+// ============== 授权窗口（激活 / 管理员登录 / 激活码管理） ==============
+// 三个视图共用一个 license.html，靠 ?mode= 切换，少建页面也少维护资源。
+pub(crate) fn open_license_window(app: AppHandle, mode: &'static str) {
+    const LABEL: &str = "license";
+    if let Some(w) = app.get_webview_window(LABEL) {
+        let _ = w.close();
+    }
+    let (w, h) = match mode {
+        "codes" => (940.0_f64, 640.0_f64),
+        _ => (432.0_f64, 300.0_f64),
+    };
+    let lang = if i18n::is_en() { "en" } else { "zh" };
+    let title = match mode {
+        "codes" => i18n::t("激活码管理", "Activation codes"),
+        "login" => i18n::t("管理员登录", "Admin sign in"),
+        _ => i18n::t("激活", "Activate"),
+    };
+    let (sx, sy, sw, sh) = monitor_from_point();
+    let x = sx + ((sw as f64 - w) / 2.0).max(0.0) as i32;
+    let y = sy + ((sh as f64 - h) / 2.0).max(0.0) as i32;
+    let app_thread = app.clone();
+    // 参数不放进 URL query：Windows 上带 ? 的资源路径会解析失败，窗口只会剩一个白页。
+    // 改由初始化脚本注入，页面脚本优先读这两个全局变量。
+    let init = format!(
+        "window.__DPT_LICENSE_MODE__={};window.__DPT_LICENSE_LANG__={};",
+        serde_json::to_string(mode).unwrap_or_else(|_| "\"activate\"".to_string()),
+        serde_json::to_string(lang).unwrap_or_else(|_| "\"zh\"".to_string()),
+    );
+    let _ = app.run_on_main_thread(move || {
+        match tauri::WebviewWindowBuilder::new(
+            &app_thread,
+            LABEL,
+            tauri::WebviewUrl::App("license.html".into()),
+        )
+        .title(title)
+        .inner_size(w, h)
+        .resizable(mode == "codes")
+        .position(x as f64, y as f64)
+        .visible(true)
+        .focused(true)
+        .always_on_top(mode != "codes")
+        .initialization_script(init)
+        .build()
+        {
+            Ok(win) => {
+                #[cfg(target_os = "windows")]
+                if let Ok(hwnd) = win.hwnd() {
+                    set_neutral_titlebar(hwnd.0 as isize);
+                }
+                let _ = win.set_focus();
+            }
+            Err(e) => eprintln!("创建授权窗口失败: {e}"),
+        }
+    });
+}
+
+#[tauri::command]
+fn license_open(app: AppHandle) {
+    open_license_window(app, "activate");
+}
+
+#[tauri::command]
+fn license_prompt_take(app: AppHandle) -> Option<String> {
+    license::take_pending_prompt(&app)
+}
+
+#[tauri::command]
+fn close_window(app: AppHandle, label: String) {
+    if let Some(w) = app.get_webview_window(&label) {
+        let _ = w.close();
+    }
+}
+
+#[tauri::command]
+fn license_status(app: AppHandle) -> serde_json::Value {
+    let info = license::current(&app.state::<license::LicenseState>());
+    serde_json::json!({
+        "licensed": info.is_some(),
+        "fingerprint": license::fingerprint(),
+        "code": info.as_ref().map(|i| i.code.clone()).unwrap_or_default(),
+        "licenseId": info.as_ref().map(|i| i.license_id).unwrap_or(0),
+        "maxMajor": info.as_ref().map(|i| i.max_major).unwrap_or(0),
+        "activatedAt": info.as_ref().map(|i| i.activated_at).unwrap_or(0),
+        "admin": license::admin_name(&app),
+        "lang": if i18n::is_en() { "en" } else { "zh" },
+    })
+}
+
+#[tauri::command]
+async fn license_activate(app: AppHandle, code: String) -> Result<serde_json::Value, String> {
+    let info = license::activate(&app, code).await?;
+    // 激活成功：就地放开托盘菜单里被置灰的项，不用重启
+    if let Some(items) = app.state::<AppState>().menu_items.lock().unwrap().as_ref() {
+        items.set_licensed(true);
+    }
+    let _ = app.emit("license-changed", ());
+    Ok(serde_json::json!({
+        "code": info.code,
+        "licenseId": info.license_id,
+        "maxMajor": info.max_major,
+    }))
+}
+
+#[tauri::command]
+async fn admin_login_cmd(
+    app: AppHandle,
+    username: String,
+    password: String,
+) -> Result<String, String> {
+    let name = license::admin_login(&app, username, password).await?;
+    if ADMIN_LOGIN_THEN_CODES.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        open_license_window(app.clone(), "codes");
+    }
+    Ok(name)
+}
+
+#[tauri::command]
+fn admin_logout_cmd(app: AppHandle) {
+    license::admin_logout(&app);
+}
+
+#[tauri::command]
+async fn admin_codes(app: AppHandle, q: String, status: String) -> Result<serde_json::Value, String> {
+    license::admin_list(&app, q, status).await
+}
+
+#[tauri::command]
+async fn admin_create_codes(
+    app: AppHandle,
+    count: u32,
+    holder: String,
+    dept: String,
+    note: String,
+    max_major: u32,
+) -> Result<serde_json::Value, String> {
+    license::admin_create(&app, count, holder, dept, note, max_major).await
+}
+
+#[tauri::command]
+async fn admin_code_action(app: AppHandle, action: String, id: u64) -> Result<(), String> {
+    license::admin_action(&app, action, id).await
 }
 
 // ============== 文档工具（悬浮球内联） ==============
@@ -906,6 +1133,11 @@ fn is_tool_menu_item(id: &str) -> bool {
 
 /// 执行一个工具类菜单项；不是工具类返回 false
 fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
+    // 所有工具入口的唯一闸门：未激活一律拦下并提示激活
+    if !license::is_licensed(&app.state::<license::LicenseState>()) {
+        license::notify_unlicensed(app);
+        return true;
+    }
     match id {
         "paste" => {
             let _ = app.emit_to("main", "float-activate-input", ());
@@ -966,6 +1198,11 @@ fn remember_tool(app: &AppHandle, id: &str) {
 /// 没有记录（或记录已失效）时返回 false，由前端回落到原本的收起行为。
 #[tauri::command]
 fn open_last_tool(app: AppHandle) -> bool {
+    // 未激活：左键点球也应该直接出「输入激活码」气泡（新装机器还没有 last_tool 记录）
+    if !license::is_licensed(&app.state::<license::LicenseState>()) {
+        license::notify_unlicensed(&app);
+        return true;
+    }
     let id = app.state::<AppState>().config.lock().unwrap().last_tool.clone();
     if !is_tool_menu_item(&id) {
         return false;
@@ -979,7 +1216,9 @@ fn open_last_tool(app: AppHandle) -> bool {
 fn build_menu(
     app: &AppHandle,
     cfg: &Config,
+    with_admin: bool,
 ) -> tauri::Result<(Menu<tauri::Wry>, MenuHandles)> {
+    let licensed = license::is_licensed(&app.state::<license::LicenseState>());
     // 主菜单一：系统工具（磁盘清理三项）
     let junk = MenuItemBuilder::with_id("junk", i18n::t("垃圾清理", "Junk cleanup")).build(app)?;
     let large =
@@ -1040,11 +1279,54 @@ fn build_menu(
         .build(app)?;
     let settings = MenuItemBuilder::with_id("settings", i18n::t("设置", "Settings")).build(app)?;
     let quit = MenuItemBuilder::with_id("quit", i18n::t("退出", "Quit")).build(app)?;
-    let menu = MenuBuilder::new(app)
-        .items(&[&system, &daily, &business])
-        .separator()
-        .items(&[&open, &clean, &autostart, &settings, &quit])
-        .build()?;
+
+    // 管理员入口只在「右键悬浮球」的菜单里出现：托盘菜单在 Windows 上无法运行时重建，
+    // 而管理员登录状态会变（登录/退出），放托盘里会一直显示旧文案。
+    let admin_logged = with_admin.then(|| license::admin_name(app)).flatten();
+    let (admin_login, admin_codes) = if with_admin {
+        let label = if admin_logged.is_some() {
+            i18n::t("退出登录", "Sign out")
+        } else {
+            i18n::t("管理员登录", "Admin sign in")
+        };
+        let login = MenuItemBuilder::with_id("adminlogin", label).build(app)?;
+        // 右键菜单每次弹出都会重建，所以这里按「当前是否已登录」直接决定挂不挂这一项
+        let codes = if admin_logged.is_some() {
+            Some(
+                MenuItemBuilder::with_id("admincodes", i18n::t("激活码管理", "Activation codes"))
+                    .build(app)?,
+            )
+        } else {
+            None
+        };
+        (Some(login), codes)
+    } else {
+        (None, None)
+    };
+
+    let mut tail: Vec<&dyn tauri::menu::IsMenuItem<tauri::Wry>> =
+        vec![&open, &clean, &autostart];
+    if let Some(login) = &admin_login {
+        tail.push(login);
+    }
+    if let Some(codes) = &admin_codes {
+        tail.push(codes);
+    }
+    tail.push(&settings);
+    tail.push(&quit);
+
+    // 未激活：菜单里只有「退出」——其它项照常建出来（句柄留给激活后启用），
+    // 但不挂进菜单，所以用户右键根本看不到那些工具项，而不是看到一片灰。
+    let menu = if licensed {
+        MenuBuilder::new(app)
+            .items(&[&system, &daily, &business])
+            .separator()
+            .items(&tail)
+            .build()?
+    } else {
+        MenuBuilder::new(app).items(&[&quit]).build()?
+    };
+
     let handles = MenuHandles {
         paste,
         docs,
@@ -1064,6 +1346,8 @@ fn build_menu(
         clean,
         autostart,
         settings,
+        admin_login,
+        admin_codes,
         quit,
     };
     Ok((menu, handles))
@@ -1078,7 +1362,33 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
         return;
     }
     match id.as_str() {
+        "adminlogin" => {
+            if license::admin_name(app).is_some() {
+                license::admin_logout(app);
+                let _ = app.emit_to("main", "float-toast", i18n::t("已退出管理员登录", "Signed out"));
+            } else if license::is_licensed(&app.state::<license::LicenseState>()) {
+                // 不再开授权窗口：直接在悬浮球边弹气泡输入账号密码，样式与其它气泡一致
+                license::prompt_admin_login(app);
+            } else {
+                license::notify_unlicensed(app);
+            }
+        }
+        "admincodes" => {
+            if license::admin_name(app).is_some() {
+                open_license_window(app.clone(), "codes");
+            } else if license::is_licensed(&app.state::<license::LicenseState>()) {
+                // 未登录时先弹气泡登录，登录成功由后端自动打开激活码管理窗口
+                ADMIN_LOGIN_THEN_CODES.store(true, std::sync::atomic::Ordering::SeqCst);
+                license::prompt_admin_login(app);
+            } else {
+                license::notify_unlicensed(app);
+            }
+        }
         "note" => {
+            if !license::is_licensed(&app.state::<license::LicenseState>()) {
+                license::notify_unlicensed(app);
+                return;
+            }
             let app_owned = app.to_owned();
             let _ = tauri::async_runtime::spawn(async move {
                 note::enter_snip(&app_owned);
@@ -1336,6 +1646,59 @@ pub fn run() {
     // 后启动的实例只把路径转交给已在运行的主实例，然后自己退出，避免桌面堆出多个悬浮球。
     // --fetch-pdf-deps（安装期预下载）与 --elevated（以管理员重启）必须是独立进程。
     let args: Vec<String> = std::env::args().collect();
+
+    // 命令行自检（不建窗口、不进托盘）：部署后可以一键验证激活链路
+    //   dpt.exe --license-fingerprint
+    //   dpt.exe --license-activate <激活码> [服务地址]
+    //   dpt.exe --license-checkin [服务地址]   （手动跑一次每日复核）
+    if args.iter().any(|a| a == "--license-fingerprint") {
+        println!("{}", license::fingerprint());
+        std::process::exit(0);
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--license-checkin") {
+        let base = args
+            .get(pos + 1)
+            .cloned()
+            .unwrap_or_else(|| license::DEFAULT_API_BASE.to_string());
+        match tauri::async_runtime::block_on(license::checkin_at(&base)) {
+            Ok(license::CheckResult::Valid) => {
+                println!("OK 复核通过");
+                std::process::exit(0);
+            }
+            Ok(license::CheckResult::Invalid(reason)) => {
+                eprintln!("INVALID {}", reason);
+                std::process::exit(3);
+            }
+            Err(e) => {
+                eprintln!("FAIL {}", e);
+                std::process::exit(2);
+            }
+        }
+    }
+    if let Some(pos) = args.iter().position(|a| a == "--license-activate") {
+        let code = args.get(pos + 1).cloned().unwrap_or_default();
+        let base = args
+            .get(pos + 2)
+            .cloned()
+            .unwrap_or_else(|| license::DEFAULT_API_BASE.to_string());
+        match tauri::async_runtime::block_on(license::activate_at(&base, &code)) {
+            Ok(info) => {
+                println!(
+                    "OK licenseId={} code={} maxMajor={} fp={}",
+                    info.license_id,
+                    info.code,
+                    info.max_major,
+                    info.fp
+                );
+                std::process::exit(0);
+            }
+            Err(e) => {
+                eprintln!("FAIL {}", e);
+                std::process::exit(2);
+            }
+        }
+    }
+
     let standalone = args
         .iter()
         .any(|a| a == "--fetch-pdf-deps" || a == "--elevated");
@@ -1369,6 +1732,7 @@ pub fn run() {
             tray: Mutex::new(None),
         })
         .manage(docs::DocsState::default())
+        .manage(license::LicenseState::default())
         .manage(face::FaceState::default())
         .manage(watermark::WatermarkState::default())
         .manage(album::AlbumState::default())
@@ -1415,7 +1779,8 @@ pub fn run() {
                 *state.pending.lock().unwrap() = initial_shred;
             }
 
-            let (menu, menu_items) = build_menu(app.handle(), &cfg)?;
+            let (menu, menu_items) = build_menu(app.handle(), &cfg, true)?;
+            let licensed_at_start = license::is_licensed(&app.state::<license::LicenseState>());
             {
                 let state = app.state::<AppState>();
                 *state.menu.lock().unwrap() = Some(menu.clone());
@@ -1424,32 +1789,62 @@ pub fn run() {
 
             // 托盘
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")).ok();
-            let tray = TrayIconBuilder::new()
+            // 托盘菜单一旦挂上就不能在运行时替换（Windows 上 tray.set_menu() 会卡死界面），
+            // 所以干脆一律不挂静态菜单：右键时按当前状态现建一份弹出。
+            // 未激活只含「退出」，激活后是完整菜单，管理员登录/退出也会立刻反映到文案与条目上。
+            let tray_has_static_menu = false;
+            let mut tray_builder = TrayIconBuilder::new()
                 .icon(tray_icon.unwrap())
                 .tooltip("dpt")
-                .menu(&menu)
                 .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    // 只在左键抬起时恢复主窗口。右键由 tray-icon 默认逻辑弹出菜单，
-                    // 此处若对右键也 show/set_focus 主窗口会抢走前台，导致刚弹出的
-                    // 右键菜单因失焦被立即关闭。
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        if let Some(w) = tray.app_handle().get_webview_window("main") {
-                            let _ = w.show();
-                            let _ = w.set_focus();
+                .on_tray_icon_event(move |tray, event| {
+                    // 左键抬起时恢复主窗口；右键由下面分支处理弹出菜单
+                    match event {
+                        TrayIconEvent::Click {
+                            button: MouseButton::Left,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } => {
+                            if let Some(w) = tray.app_handle().get_webview_window("main") {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
                         }
+                        TrayIconEvent::Click {
+                            button: MouseButton::Right,
+                            button_state: MouseButtonState::Up,
+                            ..
+                        } if !tray_has_static_menu => {
+                            let app = tray.app_handle().clone();
+                            let cfg = app.state::<AppState>().config.lock().unwrap().clone();
+                            // with_admin = true：托盘里也要能看到「管理员登录 / 激活码管理」
+                            if let Ok((menu, _)) = build_menu(&app, &cfg, true) {
+                                if let Some(w) = app.get_webview_window("main") {
+                                    // 主窗口被收进托盘（隐藏）时先亮出来，
+                                    // 否则 popup_menu 没有宿主窗口，菜单弹不出来
+                                    if !w.is_visible().unwrap_or(true) {
+                                        let _ = w.show();
+                                    }
+                                    if w.popup_menu(&menu).is_err() {
+                                        let _ = w.show();
+                                        let _ = w.set_focus();
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
                     }
-                })
-                .build(app)?;
+                });
+            if tray_has_static_menu {
+                tray_builder = tray_builder.menu(&menu);
+            }
+            let tray = tray_builder.build(app)?;
             {
                 let state = app.state::<AppState>();
                 *state.tray.lock().unwrap() = Some(tray.clone());
-                let _ = tray.set_visible(cfg.close_to_tray);
+                // 未激活时右键球不弹菜单，托盘里的「退出」是唯一出口，所以强制显示托盘图标，
+                // 否则关掉「最小化到托盘」的用户根本没地方退出。
+                let _ = tray.set_visible(cfg.close_to_tray || !licensed_at_start);
             }
 
             // 主窗口初始位置：右下角偏上
@@ -1485,6 +1880,8 @@ pub fn run() {
             let _ = note::warmup(app.handle());
             display::apply_saved(app.handle());
             start_global_tracking(app.handle().clone());
+            // 授权每日复核：本地 0 点 + 启动补检，发现码被作废/解绑就回到未激活
+            license::start_watch(app.handle().clone());
 
             Ok(())
         })
@@ -1503,6 +1900,17 @@ pub fn run() {
             notify_blur,
             open_settings_command,
             close_settings,
+            settings_fit,
+            license_open,
+            close_window,
+            license_status,
+            license_prompt_take,
+            license_activate,
+            admin_login_cmd,
+            admin_logout_cmd,
+            admin_codes,
+            admin_create_codes,
+            admin_code_action,
             clipboard_read,
             docs::docs_pick_files,
             docs::docs_stage,

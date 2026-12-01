@@ -8,7 +8,7 @@
 ## 上传目标（腾讯云 COS 公开读直链）
 
 目录前缀：
-`https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/watermark-models/pack/`
+`https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/watermark-models/pack/`
 
 只需要上传一个对象：
 

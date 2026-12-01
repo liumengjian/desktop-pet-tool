@@ -8,13 +8,13 @@ Word（DOC/DOCX）转 PDF 现在直接由独立 LibreOffice 排版引擎导出�
 
 | 项目内文件 | COS 对象路径 |
 |---|---|
-| `deploy/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip` | `tools/desktop-pet-tool/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip` |
+| `deploy/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip` | `desktop-pet-tool/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip` |
 
 - Bucket：`prina-1413661498`
 - Region：`ap-shanghai`
 - 文件大小：520,312,593 字节（约 496.2 MiB）
 - SHA256：`45bfcda6145c97f245f8e055b45a9c227a041adfd6392e5714b346fb45f3fed0`
-- 最终下载地址：[引擎 ZIP](https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip)
+- 最终下载地址：[引擎 ZIP](https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/word-runtime/pack/libreoffice-26.2.7-win-x64-v1.zip)
 
 `manifest.json` 是随应用编译的本地清单，**无需上传 COS**。不要上传 `.preview/` 下的 MSI、解压目录或测试文件。主安装包不包含这份大引擎 ZIP。
 

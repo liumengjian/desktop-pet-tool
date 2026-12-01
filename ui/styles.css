@@ -81,6 +81,15 @@ body {
 .float-button.hovered .mini-close { opacity: 1; }
 .mini-close:hover { background: #d9534f; color: #fff; }
 
+/* 右键原生菜单展开期间、或任一菜单气泡展开后，悬浮球恢复系统默认箭头，不再显示拖拽抓手 */
+body.menu-open .float-button,
+body.menu-open .float-button:hover,
+body.menu-open .float-button.hovered,
+body.menu-open .float-button.hovered:active,
+body.panel-open .float-button:hover,
+body.panel-open .float-button.hovered,
+body.panel-open .float-button.hovered:active { cursor: default; }
+
 /* ===== 输入气泡（对话冒泡，小号，在主体上方弹出） ===== */
 .bubble {
   position: absolute;
@@ -205,6 +214,15 @@ body {
   background: #fff;
 }
 
+/* 管理员登录：第二个输入框必须和第一个拉开，否则两个框会贴在一起 */
+.admin-field { margin-top: 6px; }
+.admin-row {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 8px;
+}
+.admin-row.hidden { display: none; }
+
 /* ===== 进度条 ===== */
 .progress-wrap { margin-top: 8px; }
 .progress-wrap.hidden { display: none; }
@@ -221,7 +239,7 @@ body {
   height: 100%;
   background: linear-gradient(90deg, #9a9a9a, #c8c8c8);
   border-radius: 3px;
-  transition: width 0.15s ease;
+  transition: width 0.25s ease-out;
 }
 /* 后端给不出中间进度时（如 PDF→DOCX 的 sidecar 黑盒），改成来回滑动的条纹，
    不要拿 0% 骗人：告诉用户「在处理，但不知道到哪一步」。 */
@@ -889,7 +907,7 @@ body {
 
 /* ===== 屏幕亮度气泡 ===== */
 .disp-bubble {
-  width: 330px;
+  width: 344px;
   padding: 12px 14px 14px;
 }
 .disp-bubble .bubble-title { font-size: 12px; }
@@ -905,7 +923,10 @@ body {
 }
 .disp-label {
   flex: none;
-  width: 30px;
+  /* 英文 Brightness / Color temp 比中文「亮度 / 色温」宽得多：固定 64px 且不换行，
+     两行滑杆起点才对得齐；写死 30px 时英文会压到滑杆上或折成两行 */
+  width: 64px;
+  white-space: nowrap;
   font-size: 11px;
   color: #555;
 }

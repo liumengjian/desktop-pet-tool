@@ -70,6 +70,8 @@
   <button id="closeBtn" title="关闭">×</button>
 
   <script>
+    // 屏蔽 WebView2 浏览器默认右键菜单
+    document.addEventListener('contextmenu', e => e.preventDefault());
     const invoke = window.__TAURI__.core.invoke;
     const img = document.getElementById('shot');
     const closeBtn = document.getElementById('closeBtn');

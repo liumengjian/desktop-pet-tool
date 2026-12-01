@@ -194,7 +194,7 @@ pub(crate) fn parse_csv(content: &str) -> Vec<Vec<String>> {
     rows
 }
 
-fn sheet_xml(rows: &[Vec<String>]) -> String {
+fn sheet_xml(rows: &[Vec<String>], force_text: bool) -> String {
     let mut sheet = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
@@ -206,9 +206,12 @@ fn sheet_xml(rows: &[Vec<String>]) -> String {
                 continue;
             }
             let reference = format!("{}{}", column_name(col_index), row_index + 1);
-            if let Ok(number) = value.trim().parse::<f64>() {
-                sheet.push_str(&format!("<c r=\"{}\"><v>{}</v></c>", reference, number));
-                continue;
+            // 证件号 / 身份证号 / 纯数字护照号是标识符，必须按文本写，否则前导零会被数值格式丢掉。
+            if !force_text {
+                if let Ok(number) = value.trim().parse::<f64>() {
+                    sheet.push_str(&format!("<c r=\"{}\"><v>{}</v></c>", reference, number));
+                    continue;
+                }
             }
             sheet.push_str(&format!(
                 "<c r=\"{}\" t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
@@ -273,7 +276,7 @@ pub fn rows_to_xlsx(rows: &[Vec<String>], sheet_name: &str, dst: &Path) -> Resul
             },
             OutEntry {
                 name: "xl/worksheets/sheet1.xml".to_string(),
-                data: sheet_xml(rows).into_bytes(),
+                data: sheet_xml(rows, true).into_bytes(),
             },
         ],
         dst,
@@ -339,7 +342,7 @@ pub fn csv_to_xlsx(src: &Path, dst: &Path, cancelled: &dyn Fn() -> bool) -> Resu
             },
             OutEntry {
                 name: "xl/worksheets/sheet1.xml".to_string(),
-                data: sheet_xml(&rows).into_bytes(),
+                data: sheet_xml(&rows, false).into_bytes(),
             },
         ],
         dst,
@@ -1447,4 +1450,24 @@ pub fn tables_to_xlsx(
         ],
         dst,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 证件号是标识符：强制文本模式下纯数字也必须保留前导零，不写成数值单元格。
+    #[test]
+    fn leading_zero_id_no_kept_as_text() {
+        let rows = vec![vec!["07035248".to_string(), "A59388882".to_string()]];
+        let xml = sheet_xml(&rows, true);
+        // 不应出现数值化后的 7035248
+        assert!(!xml.contains("<v>7035248</v>"));
+        // 前导零原样落在文本节点里
+        assert!(xml.contains(">07035248<"));
+
+        // CSV 通用转换仍按数值解析（旧行为）
+        let xml_num = sheet_xml(&rows, false);
+        assert!(xml_num.contains("<v>7035248</v>"));
+    }
 }

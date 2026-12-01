@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>dpt</title>
+  <link rel="stylesheet" href="license.css" />
+</head>
+<body>
+  <!-- 激活：输入激活码 -->
+  <section id="view-activate" class="card hidden">
+    <h1 class="card-title" id="t-activate-title">激活 dpt</h1>
+    <p class="card-sub" id="t-activate-sub">首次使用需要激活码，请向管理员申请。</p>
+
+    <div class="fp-row">
+      <span class="fp-label" id="t-fp">本机指纹</span>
+      <code class="fp-val" id="fp-val">-</code>
+      <button class="btn ghost xs" id="btn-copy-fp" type="button">复制</button>
+    </div>
+
+    <input class="input" id="code-input" type="text" spellcheck="false" autocomplete="off" maxlength="40" />
+    <div class="msg" id="activate-msg"></div>
+
+    <div class="card-actions">
+      <button class="btn ghost" id="btn-activate-close" type="button">关闭</button>
+      <button class="btn primary" id="btn-activate" type="button">激活</button>
+    </div>
+  </section>
+
+  <!-- 管理员登录 -->
+  <section id="view-login" class="card hidden">
+    <h1 class="card-title" id="t-login-title">管理员登录</h1>
+    <p class="card-sub" id="t-login-sub">登录后可管理激活码。</p>
+
+    <label class="field">
+      <span id="t-user">账号</span>
+      <input class="input" id="admin-user" type="text" spellcheck="false" autocomplete="off" />
+    </label>
+    <label class="field">
+      <span id="t-pass">密码</span>
+      <input class="input" id="admin-pass" type="password" autocomplete="off" />
+    </label>
+    <div class="msg" id="login-msg"></div>
+
+    <div class="card-actions">
+      <button class="btn ghost" id="btn-login-close" type="button">关闭</button>
+      <button class="btn primary" id="btn-login" type="button">登录</button>
+    </div>
+  </section>
+
+  <!-- 激活码管理 -->
+  <section id="view-codes" class="pane hidden">
+    <header class="pane-head">
+      <strong id="t-codes-title">激活码管理</strong>
+      <span class="badge" id="counts"></span>
+      <span class="grow"></span>
+      <input class="input search" id="q" type="text" />
+      <select class="input select" id="status-filter">
+        <option value="">全部</option>
+        <option value="unused">未使用</option>
+        <option value="used">已使用</option>
+        <option value="revoked">已作废</option>
+      </select>
+      <button class="btn ghost sm" id="btn-refresh" type="button">刷新</button>
+      <button class="btn primary sm" id="btn-new" type="button">新建激活码</button>
+    </header>
+
+    <div class="table-area">
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead>
+            <tr>
+              <th>#</th>
+              <th id="th-code">激活码</th>
+              <th id="th-status">状态</th>
+              <th id="th-holder">使用人</th>
+              <th id="th-dept">部门</th>
+              <th id="th-pub">公网 IP</th>
+              <th id="th-lan">内网 IP</th>
+              <th id="th-host">主机名</th>
+              <th id="th-time">激活时间</th>
+              <th id="th-op" class="op-col">操作</th>
+            </tr>
+          </thead>
+          <tbody id="rows"></tbody>
+        </table>
+        <div class="empty hidden" id="empty">暂无激活码</div>
+      </div>
+      <!-- 加载遮罩：初始进入、点刷新时盖住旧数据，避免"空表/旧行"一闪 -->
+      <div class="loading hidden" id="table-loading">
+        <span class="spin"></span><span id="t-loading">加载中…</span>
+      </div>
+    </div>
+
+    <footer class="pane-foot">
+      <div class="msg grow" id="codes-msg"></div>
+      <button class="btn ghost sm" id="btn-close-codes" type="button">关闭</button>
+    </footer>
+
+    <!-- 新建表单 -->
+    <div class="mask hidden" id="new-mask"></div>
+    <div class="sheet hidden" id="new-sheet">
+      <strong class="sheet-title" id="t-new-title">新建激活码</strong>
+      <div class="sheet-grid">
+        <label class="field"><span id="t-count">数量</span><input class="input" id="n-count" type="number" min="1" max="200" value="1" /></label>
+        <label class="field"><span id="t-holder">使用人</span><input class="input" id="n-holder" type="text" /></label>
+        <label class="field"><span id="t-dept">部门</span><input class="input" id="n-dept" type="text" /></label>
+        <label class="field"><span id="t-major">可用大版本</span><input class="input" id="n-major" type="number" min="1" max="99" value="1" /></label>
+        <label class="field span2"><span id="t-note">备注</span><input class="input" id="n-note" type="text" /></label>
+      </div>
+      <div class="tip" id="t-major-tip"></div>
+      <div class="msg" id="new-msg"></div>
+      <div class="sheet-actions">
+        <button class="btn ghost sm" id="btn-new-cancel" type="button">取消</button>
+        <button class="btn primary sm" id="btn-new-create" type="button">生成</button>
+      </div>
+      <div class="codes-out hidden" id="new-out"></div>
+    </div>
+
+    <!-- 轻提示：生成成功后从底部浮一下就消失，不打断操作 -->
+    <div class="toast hidden" id="toast"></div>
+
+    <!-- 二次确认（解绑 / 作废这类不可撤销的动作） -->
+    <div class="mask hidden" id="confirm-mask"></div>
+    <div class="confirm hidden" id="confirm-box">
+      <div class="confirm-text" id="confirm-text"></div>
+      <div class="confirm-actions">
+        <button class="btn ghost sm" id="confirm-cancel" type="button">取消</button>
+        <button class="btn primary sm" id="confirm-ok" type="button">确定</button>
+      </div>
+    </div>
+  </section>
+
+  <script src="license.js"></script>
+</body>
+</html>

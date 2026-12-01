@@ -136,8 +136,19 @@ pub fn paths_from_args() -> Vec<String> {
 }
 
 #[tauri::command]
-pub fn shred_take_pending(state: State<'_, ShredState>) -> Vec<String> {
-    std::mem::take(&mut *state.pending.lock().unwrap())
+pub fn shred_take_pending(app: AppHandle, state: State<'_, ShredState>) -> Vec<String> {
+    // 前端启动时会无条件来取一次（队列为空）；此时绝不能弹激活提示，
+    // 否则每次开机都冒一个「请输入激活码」。
+    let pending = std::mem::take(&mut *state.pending.lock().unwrap());
+    if pending.is_empty() {
+        return Vec::new();
+    }
+    // 未激活：右键「文件粉碎」被拦下，只提示激活，不把路径交给界面
+    if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
+        crate::license::notify_unlicensed(&app);
+        return Vec::new();
+    }
+    pending
 }
 
 /// 测量待粉碎目标。遍历可能很慢（大文件夹），丢到阻塞线程里跑，别卡界面。

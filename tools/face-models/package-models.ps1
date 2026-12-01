@@ -114,5 +114,5 @@ foreach ($f in @('det_10g.onnx', 'w600k_r50.onnx', 'face-deps-v1.zip', 'manifest
 "合计: {0:N1} MB（上传时约 200MB，COS 存储按此估算）" -f ($total / 1MB)
 ""
 "上传示例（ossutil）："
-"  ossutil cp `"$Out\`" oss://prina-1413661498/tools/desktop-pet-tool/face-models/pack/ -r -f"
+"  ossutil cp `"$Out\`" oss://prina-1413661498/desktop-pet-tool/face-models/pack/ -r -f"
 "最后再传 manifest.json，避免用户先拿到清单却下不到文件。"

@@ -3,7 +3,7 @@
 English | [中文](README.md)
 
 A **Tauri** desktop floating ball.
-The installer is about **22 MB** (it uses the system WebView2, with no bundled browser engine; most of the size comes from the embedded Chinese font subset).
+The installer is about **21 MB** (it uses the system WebView2, with no bundled browser engine; most of the size comes from the embedded Chinese font subset).
 
 ## Features
 
@@ -12,9 +12,12 @@ The installer is about **22 MB** (it uses the system WebView2, with no bundled b
 - **Off-white round ball**: drag it anywhere on the desktop, always on top, expressions rendered live by the emotion-ball engine (SVG + plain JS, zero dependencies)
 - **App icon**: a dark graphite rounded square, a cream floating ball and a pale lilac cleanup orbit, with no text. The same artwork ships as a multi-size ICO (16/24/32/48/64/128/256), a 512 px PNG and a 32 px tray image; the small sizes use slightly heavier facial features so the face remains readable at 16 px
 - **Left click**: wake up / dismiss the bubble that is currently open. **Left click no longer opens the input box**; the paste bubble is opened only from the right-click menu item "Copy documents"
-- **Right-click menu** (two sections):
-  - Tools: **Copy documents** / **Document tools** / **File search** / **Face matching** / **Remove watermark** / **System tools** (submenu: Junk cleanup / C: drive cleanup / Large files)
+- **Right-click menu** (three tool sections plus the app section):
+  - System tools: **Junk cleanup** / **Large files** / **C: drive cleanup** / **Screen brightness**
+  - Daily tools: **Copy documents** / **Document tools** / **Remove watermark** / **Desktop note**
+  - Business tools: **Face matching** / **Image layout** / **Extract card info**
   - App: **Open temp folder** / **Clean temp folder** / **Launch at login** / **Settings** / **Quit**
+  - Once you have opened any tool, left-clicking the ball reopens that tool
 - **Expressions** (32 emotion-ball faces, expression only — no mouth):
   - Built-in **pool of 27 random expressions**: every 1.2–4.2 s one is shown, then it falls back to "idle blank stare"
   - Fixed triggers: copy succeeded → happy; copy failed → sad; three quick clicks → angry (3 s); a file dragged onto the ball → **searching for material** (emotion-ball 40, kept until the document panel closes); a document job running → permanently angry (so random faces do not interrupt); 1 min 50 s idle → sleepy (10 s); 2 min idle → asleep (zzz drifting at the top right), and a click/drag wakes it through the sleepy transition
@@ -66,7 +69,7 @@ Matching rules:
 Model delivery:
 
 - Models and the onnxruntime dependencies are **downloaded on first use** into `<install dir>\data\face\v1\` (for example `D:\tools\dpt\data\face\v1\`; `models\` + `deps\` + `marker.json`, about 233 MB) and work offline afterwards
-- The base URL sits in `BASE_URL` in `src-tauri\src\face\models.rs` (currently `.../tools/desktop-pet-tool/face-models/pack`); the manifest and sha256 values are documented in `tools\face-models\README.md`. Whether anything is downloaded depends only on the local files being complete and their sha256 matching — `marker.json` merely records the cached version for troubleshooting
+- The base URL sits in `BASE_URL` in `src-tauri\src\face\models.rs` (currently `.../desktop-pet-tool/face-models/pack`); the manifest and sha256 values are documented in `tools\face-models\README.md`. Whether anything is downloaded depends only on the local files being complete and their sha256 matching — `marker.json` merely records the cached version for troubleshooting
 - A failed download exits with the reason instead of dying halfway
 
 Word layout:
@@ -89,7 +92,7 @@ Small faces:
 
 ### 6. Remove watermark
 
-Right-click "Remove watermark" opens the same kind of bubble. Pick an image, paint or box the watermark on the canvas, and a local model fills in the selected area, producing a new PNG:
+Right-click "Daily tools" → "Remove watermark" opens the same kind of bubble. Pick an image, paint or box the watermark on the canvas, and the watermark is subtracted from the pixels locally (falling back to model inpainting when it cannot be separated cleanly), producing a new PNG:
 
 1. **Pick an image**: supported formats are `png / jpg / jpeg / bmp / tif / webp`, non-images are rejected with a message. The canvas fits the image on first load; **scroll the wheel while the cursor is over the canvas to zoom in / out (0.4–4×)**, with the image layer and the mask layer scaled together
 2. **Two ways to mark the area**: a **Brush** (adjustable size) or a **Box** rectangle; strokes can be undone or cleared, and their coordinates are mapped back to the original image by the current display scale
@@ -98,12 +101,62 @@ Right-click "Remove watermark" opens the same kind of bubble. Pick an image, pai
 
 Inpainting notes:
 
-- **Local CPU inference**: a LaMa ONNX inpainting model (`inpainting_lama.onnx`, about 88 MB); the onnxruntime runtime is reused from face matching, so it is not downloaded twice
+- **Two routes: alpha un-blending first, inpainting as fallback.** A watermark is a translucent overlay (`O = (1-a)·B + a·C`); once `a` and the watermark colour `C` are estimated per pixel, the contribution is subtracted mathematically, so paper texture, patterns and letter strokes survive intact. When estimation is unreliable (nearly opaque watermark, busy background) it falls back to LaMa inpainting
+- **Watermark detection does not rely on an absolute brightness threshold**: inside the marked region it looks for local high-contrast strokes (top-hat / black-hat morphology), so a bright but flat object such as a cream coat is not mistaken for a watermark; on large painted areas it also detects semi-transparent backplates (large-kernel median residual plus local flatness) and cleans them too
+- **Small regions (≤ 20k px) are patched as a whole**, with the hole expanded outwards until the border residual is clean; inside large regions thick strokes are only dilated a few pixels instead of being convex-hulled, and thin strokes are joined per word, so nearby detail survives
+- Pipeline: strokes + automatic watermark detection → dilate and feather the mask → crop a local context tile per mask area (so the whole image is not squeezed into 512) → blend back only inside the mask by alpha
+- **Local CPU inference**: a LaMa ONNX inpainting model (`inpainting_lama.onnx`, about 92 MB); the onnxruntime runtime is reused from face matching, so it is not downloaded twice
 - **Models are downloaded on first use** into `<install dir>\data\watermark\v1\` (for example `D:\tools\dpt\data\watermark\v1\`; `models\` + `deps\` + `marker.json`) and work offline afterwards; deps reuse `data\face\v1\deps` first, and fall back to downloading the same ort package only when the face copy is absent
-- Pipeline: strokes are redrawn into a mask → dilated twice plus Gaussian feathering → inferred at 512×512 → only the mask region is blended back with the feathered alpha, keeping the original image outside the mask so edges stay soft
 - The manifest and sha256 values are documented in `deploy\watermark-models\README.md`; you can also place the onnx manually into `models\` for offline use
 
-### 7. Disk cleanup
+### 7. Image layout (a batch of images → Word)
+
+Right-click "Business tools" → "Image layout" to lay a batch of images out on a grid inside a Word file:
+
+1. **Pick several images**: `png / jpg / jpeg / bmp / tif / webp`; non-images are rejected with a message, and you can remove or add entries at any time
+2. **Per-page grid**: the grid picker selects R rows × C columns (up to **10×10**), plus the **fill direction** — horizontal (fill a row, then wrap) or vertical (fill a column, then move to the next column)
+3. Click "Lay out" → the progress ring and percentage on the ball → `图片集合.docx` is written to the temp folder, with a result bubble and an "Open temp folder" button
+
+Layout notes:
+
+- **Full A4 pages with a fixed R×C grid**: each cell holds one image scaled proportionally (small images are never upscaled, whitespace is left instead, nothing is stretched), and excess images continue on a new page
+- **No table borders**: images are absolutely positioned on the page inside the A4 content area (10466×14858 twips); no heading, no file names, no page numbers — a pure image layout, ready to print
+- Generated in pure Rust (reusing `zip_min` deflate packaging and image encoding), so it **needs neither Office / WPS nor a Python sidecar**; the job can be cancelled
+- Rows, columns and direction are saved back to the config (`albumCols` / `albumRows` / `albumDir`) and reused next time
+
+### 8. Extract card info
+
+Right-click "Business tools" → "Extract card info", add **images / PDFs / Word (docx)** in the bubble, and get `证件信息表.xlsx`:
+
+- **Seven fixed columns**: guest name / gender / date of birth / document type / document number / nationality / age (full years, computed from the birthday)
+- **Seven document types**: ID card / passport / Taiwan entry permit / Hong Kong–Macau travel permit / military ID / Taiwan compatriot permit / home-return permit
+- For ID cards the birth date and gender come straight from the 18-digit number, so only the number has to be read correctly
+- Passports are read from the two MRZ lines first, but the **name is emitted in the printed order** on the document (for example `ANG HO SENG`, not the MRZ surname-first order); when MRZ line 1 is missed it falls back to the printed name line, so single-name passports (`ANNICE`, `FRORENCIA`) still get a name
+- Fields that cannot be recognised stay empty, but **the row is never dropped**, so it can be completed by hand; files are appended in the order you added them
+- **Everything runs locally**: PP-OCRv4 detection + recognition ONNX (det ≈ 4.5 MB, rec ≈ 10 MB, Chinese dictionary 32 KB — about 16 MB together), so card data never leaves the machine; models are downloaded on first use into `<install dir>\data\idcard\v1\`, reusing the face-matching onnxruntime
+- If the source long side is under 960 px, the image is upscaled (capped at 2×) before detection, so names/numbers/MRZ on small screenshots stay above the detection threshold; the upscaled image is also used for cropping, otherwise boxes mapped back to the original would be dropped by the small-size filter
+- PDFs are rendered page by page and docx files have their embedded images extracted; both feed the same OCR pipeline. Progress shows preparing / downloading models / recognising a file name / writing the table
+
+### 9. Desktop note
+
+Right-click "Daily tools" → "Desktop note" (or press the shortcut you recorded in Settings) to dim the screen and start selecting:
+
+1. **Select**: drag out a region, move it by dragging, resize from the corners; double-click or Enter confirms, right-click / Esc cancels
+2. **Pin**: the captured region is pinned to the top of the desktop — borderless, no title bar, absent from the taskbar, at the same position and size as the selection — and **copied to the clipboard** at the same time, so Ctrl+V drops it into WeChat or a document
+3. **Interact**: drag the picture to move the note, drag an edge or corner to resize; hovering reveals a `×` at the top right that closes it (Esc works too)
+4. **Shortcut**: Settings → screenshot shortcut → click "Record" and press a chord (for example `Ctrl+Shift+K`); it applies globally once saved, and leaving it empty disables it. While recording, the background listener is paused so recording cannot trigger itself; unsupported or taken chords are reported immediately
+5. Capture uses Win32 GDI `BitBlt` through the existing windows crate (**no new screenshot dependency**); notes only live for the current session and **do not survive a restart**
+
+### 10. Screen brightness
+
+Right-click "System tools" → "Screen brightness" to get one chip per display (Main / Display 2 …), each adjustable on its own:
+
+- **Brightness** 0–100% and **colour temperature** 4600K–6500K, with the kelvin value shown next to the slider
+- **Presets**: Day (100% / 6500K), Reading (75% / 5220K), Night (45% / 4100K), Reset
+- **Two complementary paths**: when DDC/CI is available it drives the **monitor backlight** directly (genuinely saves power; usually external monitors only); otherwise it falls back to `SetDeviceGammaRamp` **software dimming** (works on any panel but can only dim, and is ignored by the driver while HDR is on). The bubble tells you which path this display uses
+- Values are stored per display device name (`\\.\DISPLAY1`) in the config key `screenLevels` and applied at startup; "Reset" clears that display's entry
+
+### 11. Disk cleanup
 
 Right-click "System tools" → "Junk cleanup" / "C: drive cleanup" / "Large files" → a **1000×760 window** opens (resizable) with three tabs sharing one backend. Scans run off the main thread and can be cancelled at any time.
 
@@ -146,7 +199,7 @@ Right-click "System tools" → "Junk cleanup" / "C: drive cleanup" / "Large file
 
 Progress is pushed over the `cleanup-progress` event (`{task, files, bytes}` or `{task, stage}`, throttled to 180 ms).
 
-### 8. File shred
+### 12. File shred
 
 Once installed, the current user's Explorer context menu gains a **Shred file** entry (written under HKCU, so no administrator rights are needed):
 
@@ -188,18 +241,22 @@ The UI is available in **Chinese (default)** and **English**:
 
 - Switch it in **Settings → Language / 语言**; the change applies immediately and is saved without pressing Save
 - The whole main-process side follows: right-click menu, tray menu, system dialog titles, document job prompts, the Explorer **Shred file** label
-- The front end follows too: paste bubble, document bubble, file-search bubble, face-matching bubble, watermark bubble, shred bubble, result rows, settings page
+- The front end follows too: paste bubble, document bubble, file-search bubble, face-matching bubble, watermark bubble, image-layout bubble, card-extraction bubble, brightness bubble, desktop note bubble and screenshot overlay, shred bubble, result rows, settings page
 - The choice is stored in `config.json` as `lang` (`zh` | `en`); old config files without the field fall back to Chinese
 
 ## Usage
 
 1. After launch an off-white ball appears at the bottom right of the screen
-2. **To send a file link**: right-click → "Copy documents" → paste the direct URL and press Enter → switch to the chat window and press Ctrl+V
+2. **To send a file link**: right-click → "Daily tools" → "Copy documents" → paste the direct URL and press Enter → switch to the chat window and press Ctrl+V
 3. **To convert / compress a document**: drop the file onto the ball → pick "Convert" or "Compress" → pick a format or level → Start → when it finishes click "Open temp folder"
-4. **To find a file**: right-click → "File search" → type part of the name → leave the source folder empty for this PC, or click "Browse" to pick a folder / share → Start → click "Reveal" on a row to select it in Explorer, or "Open" to launch it
-5. **To match photos**: right-click → "Face matching" → upload photos into both groups → Start → when it finishes click "Open temp folder" for the Word file
-6. **To remove a watermark**: right-click → "Remove watermark" → pick an image → paint or box the watermark → Start → when it finishes click "Open temp folder" for the PNG
-7. **To free disk space**: right-click → "System tools" → "Junk cleanup" / "C: drive cleanup" / "Large files" → scan, tick, confirm; the C: tab also shows what occupies the drive, cleans app caches by age bucket, and can migrate apps to another disk
+4. **To find a file**: right-click → "Daily tools" → "File search" → type part of the name → leave the source folder empty for this PC, or click "Browse" to pick a folder / share → Start → click "Reveal" on a row to select it in Explorer, or "Open" to launch it
+5. **To match photos**: right-click → "Business tools" → "Face matching" → upload photos into both groups → Start → when it finishes click "Open temp folder" for the Word file
+6. **To remove a watermark**: right-click → "Daily tools" → "Remove watermark" → pick an image → paint or box the watermark → Start → when it finishes click "Open temp folder" for the PNG
+7. **To lay a batch of images out in Word**: right-click → "Business tools" → "Image layout" → pick images → choose rows/columns per page and the direction → Lay out → take `图片集合.docx`
+8. **To extract card info**: right-click → "Business tools" → "Extract card info" → add card images / PDFs / Word files → Extract → take `证件信息表.xlsx` (name, gender, birthday, document type and number, nationality, age)
+9. **To pin a screenshot on the desktop**: right-click → "Daily tools" → "Desktop note" → drag a region → double-click to confirm; the shot is pinned on top and copied to the clipboard. Record the shortcut in Settings to capture with one chord afterwards
+10. **To adjust brightness / colour temperature**: right-click → "System tools" → "Screen brightness" → pick a display → drag the sliders or hit a preset
+11. **To free disk space**: right-click → "System tools" → "Junk cleanup" / "C: drive cleanup" / "Large files" → scan, tick, confirm; the C: tab also shows what occupies the drive, cleans app caches by age bucket, and can migrate apps to another disk
 
 ## Requirements
 
@@ -221,7 +278,7 @@ npm run build                # same as: tauri build
 npm run build:win            # same as: tauri build --bundles nsis
 ```
 
-Output: `src-tauri\target\release\bundle\nsis\dpt_<version>_x64-setup.exe` (about 10.4 MB, NSIS wizard installer with a selectable install directory)
+Output: `src-tauri\target\release\bundle\nsis\dpt_<version>_x64-setup.exe` (about 21 MB, NSIS wizard installer with a selectable install directory)
 
 Offline build:
 
@@ -257,7 +314,9 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 | `ui\styles.css` | Styles (bubbles, document panel, chips, ring) |
 | `ui\renderer.js` | Interaction logic (clicks/drag/expressions/downloads/document bubble state machine) |
 | `ui\i18n.js` | Chinese/English dictionary, `t()` with placeholders, `data-i18n` static text application |
-| `ui\settings.html` | Settings window (540 px wide) |
+| `ui\settings.html` | Settings window (540 px wide; language, temp folder, always on top, close action, screenshot-shortcut recorder) |
+| `ui\note.html` | Desktop note window: the pinned screenshot, drag to move, eight-way corner/edge resize, hover-only close button |
+| `ui\snip.html` | Screenshot selection overlay: drag to draw, move/resize, double-click or Enter to confirm, right-click or Esc to exit |
 | `ui\cleanup.html` `ui\cleanup.css` `ui\cleanup.js` | Disk cleanup window: junk / large files / C: cleanup tabs |
 | `src-tauri\src\cleanup\mod.rs` | Cleanup entry: task state, `cleanup-progress` events, disk/permission/path helpers, PowerShell `-EncodedCommand` runner, all cleanup commands |
 | `src-tauri\src\cleanup\walk.rs` | Bounded-concurrency walker: size totals, large-file collection, folder aggregation, cancellable, modified-time/extension filters, no junction following |
@@ -278,13 +337,20 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 | `src-tauri\src\watermark\mod.rs` | Watermark job: image validation, sidecar thread, `wm-progress` events, PNG output |
 | `src-tauri\src\filesearch\mod.rs` | File-search job: drive / share enumeration, background scan threads, `fs-batch` / `fs-progress` / `fs-done` events, reveal and open |
 | `src-tauri\src\filesearch\engine.rs` | File-search pure logic: keyword scoring, share-path normalization, skipped folders and depth-first walk (no tauri dependency, testable on its own) |
+| `src-tauri\src\album\mod.rs` | Image layout: path validation, A4 grid docx assembly (absolutely positioned images, proportional scaling, automatic paging, grid-capacity unit tests), `album-progress` events |
+| `src-tauri\src\idcard\mod.rs` | Card extraction job: file validation, sidecar launch, per-line progress, seven-column Excel via `rows_to_xlsx`, `idcard-progress` events |
+| `src-tauri\src\idcard\models.rs` | OCR model delivery: det/rec/dictionary manifest verification, unpack into `idcard\v1`, onnxruntime reused from `face\v1\deps` |
+| `src-tauri\src\note\mod.rs` | Desktop note: GDI capture, pinned window (borderless, always on top, off the taskbar), clipboard image (PNG + BMP), resize and close |
+| `src-tauri\src\note\hotkey.rs` | Shortcut parsing and press-edge detection: chord normalisation, capture-time suppression, dual VK handling for Win |
+| `src-tauri\src\display\mod.rs` | Brightness / colour temperature: DDC/CI backlight and gamma software dimming paths, display enumeration, per-device persistence |
 | `src-tauri\src\single.rs` | Single-instance mutex + named-pipe IPC: merges the processes Explorer starts for a multi-selection into one ball; `--fetch-pdf-deps` / `--elevated` are exempt |
 | `src-tauri\src\shred\mod.rs` | Shred entry point: path queue, confirmation measurement, `shred-progress` / `shred-done` events, context-menu self-check |
 | `src-tauri\src\shred\engine.rs` | Shred engine: walk and measure, random overwrite, delete with retry, delete-on-reboot, throttled progress (unit tests included) |
 | `src-tauri\src\shred\shell.rs` | Registers / removes the Explorer verbs under `HKCU\Software\Classes\*\shell` and `Directory\shell`, then refreshes Explorer with `SHChangeNotify` |
 | `src-tauri\src\shred\lock.rs` | Restart Manager lock detection and process termination (system-critical processes skipped) |
 | `src-tauri\binaries\pdfconv\scripts\face_match.py` | Matching sidecar: detect / align / embed / assign / write Word, printing one JSON progress line per step |
-| `src-tauri\binaries\pdfconv\scripts\watermark_erase.py` | Inpainting sidecar: mask redraw / dilation + feathering, LaMa inference, alpha-blended write-back, one JSON progress line per step |
+| `src-tauri\binaries\pdfconv\scripts\watermark_erase.py` | Watermark sidecar: strokes + automatic watermark detection (top-hat / black-hat contrast, backplate detection), alpha un-blending first with LaMa fallback, alpha-blended write-back, one JSON progress line per step |
+| `src-tauri\binaries\pdfconv\scripts\idcard_ocr.py` | Card OCR sidecar: PP-OCRv4 det/rec inference, document classification and field parsing (ID-number derivation, passport MRZ plus printed-name correction), one JSON progress line per step |
 | `tools\face-models\` | Model packaging script, manifest and upload example (for COS delivery) |
 | `deploy\watermark-models\` | Watermark model manifest and upload notes (for COS delivery) |
 | `src-tauri\src\docs\` other modules | `office_ops` / `image_ops` / `pdf_ops` / `pdf_render` / `pdf_text` / `pdf_font` / `pdf_stream` / `pdf_extract` / `pdf_write` / `legacy` / `from_pdf` / `office_write` / `to_pdf` / `text_ops` / `pptx_write` / `zip_min` / `doc_binary` |
@@ -296,8 +362,12 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 
 - **No local Office / WPS required**: Word (DOC/DOCX) → PDF downloads a standalone LibreOffice layout engine from COS on first use and caches it for offline conversion. It preserves document fonts, page settings, tables, headers and footers. See [runtime deployment](deploy/word-runtime/README.md). Other converters retain their existing implementations.
 - **Legacy `.doc`**: reads `WordDocument` / `0Table` / `1Table` out of the CFB container, extracts text through `PlcPcd` pieces, handles field codes, table cells and paragraph control characters, then emits structured blocks
-- **All document interaction stays on the ball**: the main window is 420×620, but `SetWindowRgn` keeps only the visible region at the bottom right, so the ball sits exactly where it used to; expanding a bubble only enlarges the clickable region
-- **Event routing**: document progress / done events go to the main window (`docs-progress` / `docs-done`); there is no separate `docs` window any more
+- **All document interaction stays on the ball**: the main window is 500×620, but `SetWindowRgn` keeps only the visible region at the bottom right; expanding a bubble only enlarges the clickable region
+- **Event routing**: document progress / done events go to the main window (`docs-progress` / `docs-done`); there is no separate `docs` window any more. Image layout and card extraction use the same bubble channel (`album-progress`, `idcard-progress`)
+- **Image layout never touches Office**: the A4 content area is split into cells in twips (10466×14858), images are decoded, scaled to fit their cell and packed into `word/media`, then placed with `<wp:posOffset>` and paginated with `<w:pageBreakBefore/>`, so there are no table borders and nothing shifts (every grid capacity is unit-tested)
+- **Card extraction is fully local**: PP-OCRv4 det/rec ONNX plus the Chinese dictionary are downloaded and sha256-verified on first use into `data\idcard\v1`, reusing the face onnxruntime overlay; PDFs are rendered page by page and docx images extracted before feeding the same OCR pipeline — nothing is uploaded
+- **Note capture reuses the existing windows crate**: `GetDC` / `CreateCompatibleDC` / `BitBlt` / `GetDIBits` grab a top-down DIB, and the clipboard receives both PNG and BMP (WeChat and documents paste it directly), with no new screenshot crate. The global shortcut is polled with `GetAsyncKeyState`, pausing while recording so capture does not trigger itself
+- **Two brightness paths**: `SetMonitorBrightness` (DDC/CI backlight) first, then `SetDeviceGammaRamp` software dimming as fallback; DDC/CI is a synchronous I2C call, serialised behind a mutex so several displays cannot interrupt each other, and values are stored per device name such as `\\.\DISPLAY1`
 - **Drop safety**: a dropped file is only queued inside `IDropTarget::Drop`; the front end is notified after the OLE drag loop exits, so nothing drives WebView2 synchronously from the drop callback
 - **Language switch**: the setting is saved through `config_set`, which rebuilds the tray menu and emits `config-changed` to the main and settings windows; the front end re-renders in place
 - **One output folder**: `resolve_output_dir()` reads `temp_dir` from the config (default `%TEMP%\desktop-pet-tool`); "Open temp folder" opens it with the current run's outputs selected, and "Clean temp folder" acts on every artefact
@@ -313,7 +383,11 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 - The embedded font is Noto Sans SC only (sans-serif); no serif font is embedded
 - Face matching only handles frontal or near-frontal faces: profiles, occlusion, backlight and sunglasses tend to be missed. The detection viewport is fixed at 640, so enlarging the whole image does not improve small-face recall — cropping the face does
 - Face matching does no OCR, so printed names or ID numbers on the visa photo are ignored; when the two groups differ in size, the extra people are listed on the last page instead of being force-paired
-- Watermark removal infills from the background around the selected area: large occlusions, strong texture changes, or a watermark over a busy pattern may leave faint traces along the patched edge; the CPU model takes tens of seconds on first load
+- Watermark removal infers from the marked region: pixels hidden under the watermark cannot be recreated from nothing, so large occlusions, violent texture changes or a watermark over a busy pattern may make the un-blending unreliable, fall back to inpainting and leave faint traces; the selection must cover the whole watermark (including the translucent backplate) or the uncovered part is left untouched; the CPU model takes tens of seconds on first load
+- Image layout uses a fixed R×C grid per page, so tall images leave whitespace (scaled proportionally, never cropped); v1 adds no image captions, headers/footers or table borders
+- Card extraction depends on a sharp, flat capture: glare, bent corners, photocopies, handwriting or documents outside the seven types tend to lose fields; when a passport MRZ is covered it must fall back to the printed name line and may still contain a typo, so spot-check the sheet after import
+- Desktop notes only live for the current session: quitting the app discards them (nothing is persisted or restored). With an empty shortcut nothing is registered, so use a chord such as `Ctrl+Shift+K`
+- Screen brightness: only monitors with DDC/CI (usually external ones) can really change their backlight; the rest use software dimming (darker only). With HDR enabled the driver ignores gamma changes. Colour temperature spans 4600K–6500K
 - Old-driver enumeration depends on `pnputil`: a standard user only sees a "requires administrator" note
 - Shredding overwrites in software: SSD TRIM / wear levelling, cloud-sync version history and filesystem leftovers cannot be fully erased by any app. Files that cannot be deleted at all (mostly those needing administrator rights) are only scheduled for deletion on the next restart and stay in place until then
 - App migration can fail for apps with services, drivers or self-updaters, and some apps refuse to start after their path changes. Quit the app before migrating
@@ -322,4 +396,4 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 
 ## Config file
 
-`%APPDATA%\com.desktop-pet-tool.float\config.json` — stores the temp folder path, always-on-top, autostart, close behaviour and language (`lang`). The folder keeps the identifier `com.desktop-pet-tool.float` and does not change with the `dpt` display name.
+`%APPDATA%\com.desktop-pet-tool.float\config.json` — stores the temp folder path, always-on-top, autostart, close behaviour, language (`lang`), the image-layout grid and direction (`albumCols` / `albumRows` / `albumDir`), the desktop-note shortcut (`noteHotkey`, an empty array disables it) and per-display brightness / colour temperature (`screenLevels`, keyed by device names such as `\\.\DISPLAY1`). The folder keeps the identifier `com.desktop-pet-tool.float` and does not change with the `dpt` display name.

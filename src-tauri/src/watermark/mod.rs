@@ -12,7 +12,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -20,6 +20,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 /// 单次任务超时（秒）：单张图 CPU 推理留足余量。
 const TIMEOUT_SECS: u64 = 300;
+
+/// 进度分段：模型下载/加载 0~15%，修复推理 15~95%，收尾 95~100。
+/// 旧版是「下载 0~20、推理 20~99」，而 20% 正好是模型就绪那一帧，
+/// 模型不重新下载时整段推理就停在这一个数字上，看起来像卡死。
+const MODEL_END: f32 = 15.0;
+const INFER_START: f32 = 15.0;
+const INFER_END: f32 = 95.0;
+/// 轮询 sidecar 进度的间隔（原来是 150ms，细粒度 tick 会被吞掉一半）。
+const POLL_MS: u64 = 100;
 
 pub const IMAGE_EXTS: &[&str] = &["png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp"];
 
@@ -364,8 +373,8 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
 
     // 模型与 onnxruntime：首次使用会下载，进度直接进同一条进度条
     let ready = models::ensure(app, &|pct, label| {
-        // 下载阶段占前 20%，推理阶段从 20% 起
-        emit_progress(app, pct * 0.2, label, "");
+        // 下载/校验阶段占前 15%，推理阶段从 15% 起
+        emit_progress(app, pct * MODEL_END / 100.0, label, "");
     })?;
 
     let root = crate::docs::sidecar_pdf::resolve_root(app)
@@ -431,10 +440,12 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
         .spawn()
         .map_err(|e| format!("{}: {}", tr("启动修复引擎失败", "Failed to start engine"), e))?;
 
-    // stdout：逐行解析进度 / 终行
+    // stdout：读取线程只把最新进度写进共享状态，由主工作线程轮询转发事件。
+    // 与证件提取保持一致：进度事件统一从本线程发出，层级更浅，也方便按 POLL_MS 节流。
     let mut final_msg: Option<LineMsg> = None;
     let stdout = child.stdout.take();
-    let app_reader = app.clone();
+    let latest = Arc::new(Mutex::<Option<(f32, String, String)>>::new(None));
+    let latest_reader = latest.clone();
     let reader = std::thread::spawn(move || {
         let mut last: Option<LineMsg> = None;
         if let Some(out) = stdout {
@@ -444,9 +455,10 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
                     continue;
                 };
                 if msg.t == "p" {
-                    // 推理阶段映射到 20–99%
-                    let pct = 20.0 + msg.pct * 0.8;
-                    emit_progress(&app_reader, pct, &msg.label, &msg.name);
+                    // 推理阶段映射到 15–95%
+                    let pct = INFER_START + msg.pct.clamp(0.0, 1.0) * (INFER_END - INFER_START);
+                    *latest_reader.lock().unwrap() =
+                        Some((pct, msg.label.clone(), msg.name.clone()));
                 } else if msg.t == "done" {
                     last = Some(msg);
                 }
@@ -485,6 +497,9 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
             let _ = child.wait();
             break;
         }
+        if let Some((pct, label, name)) = latest.lock().unwrap().take() {
+            emit_progress(app, pct, &label, &name);
+        }
         match child.try_wait() {
             Ok(Some(_)) => break,
             Ok(None) => {
@@ -493,7 +508,7 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
                     let _ = child.wait();
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(POLL_MS));
             }
             Err(e) => return Err(format!("{}: {}", tr("等待修复进程失败", "Wait failed"), e)),
         }
@@ -503,6 +518,10 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
         final_msg = msg;
     }
     let _ = err_thread.join();
+    // 收尾：把最后一帧进度和 100% 送出去，最后一格不再永远到不了
+    if let Some((pct, label, name)) = latest.lock().unwrap().take() {
+        emit_progress(app, pct, &label, &name);
+    }
     let _ = std::fs::remove_file(&strokes_file);
 
     if cancelled {
@@ -532,6 +551,7 @@ fn run_job(app: &AppHandle, job: &EraseJob, outdir: &Path) -> Result<DonePayload
     if !out.exists() {
         return Err(tr("修复产物缺失", "Output file is missing").to_string());
     }
+    emit_progress(app, 100.0, &tr("完成", "Done"), "");
 
     let outputs = vec![OutputItem {
         path: out.to_string_lossy().to_string(),

@@ -3,6 +3,9 @@
 (function () {
   'use strict';
 
+  // 屏蔽 WebView2 浏览器默认右键菜单（返回/刷新/另存为/打印/检查等）
+  document.addEventListener('contextmenu', function (e) { e.preventDefault(); });
+
   var invoke = function (cmd, args) { return window.__TAURI__.core.invoke(cmd, args || {}); };
   var t = function (k, v) { return window.I18N.t(k, v); };
   var isEn = function () { return window.I18N.isEn(); };

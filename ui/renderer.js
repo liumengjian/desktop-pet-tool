@@ -8,7 +8,16 @@ window.api = {
   openContextMenu: () => window.__TAURI__.core.invoke('open_context_menu'),
   // 打开上次右键用过的工具；没有记录时返回 false（前端据此回落到收起气泡）
   openLastTool: () => window.__TAURI__.core.invoke('open_last_tool'),
-  onActivateInput: (cb) => window.__TAURI__.event.listen('float-activate-input', () => cb()),
+  // 主进程要求「输入激活码」时也会走这个事件，payload.mode 区分用途
+  onActivateInput: (cb) => window.__TAURI__.event.listen('float-activate-input', (e) => cb(e.payload || {})),
+  // 气泡里直接激活，不再打开任何窗口
+  activate: (code) => window.__TAURI__.core.invoke('license_activate', { code }),
+  // 气泡里直接登录管理员（不再开授权窗口的 login 视图）
+  adminLogin: (username, password) => window.__TAURI__.core.invoke('admin_login_cmd', { username, password }),
+  // 取一次「未激活」待提示标志（事件可能在监听注册前就发过了）
+  promptTake: () => window.__TAURI__.core.invoke('license_prompt_take'),
+  // 点「请输入激活码」气泡 → 打开激活窗口
+  openLicense: () => window.__TAURI__.core.invoke('license_open'),
   onToast: (cb) => window.__TAURI__.event.listen('float-toast', (e) => cb(e.payload)),
   notifyBlur: () => window.__TAURI__.core.invoke('notify_blur'),
   // 连同当前 innerWidth 一起上报：后端用它和窗口物理宽度反推
@@ -35,6 +44,15 @@ const progressFill = document.getElementById('progressFill');
 const progressText = document.getElementById('progressText');
 const statusText = document.getElementById('statusText');
 const msgBubble = document.getElementById('msgBubble');
+const bubbleTitle = document.querySelector('#bubble .bubble-title');
+const adminUser = document.getElementById('adminUser');
+const adminPass = document.getElementById('adminPass');
+const adminRow = document.getElementById('adminRow');
+const adminGo = document.getElementById('adminGo');
+// 输入气泡三种用途：url = 粘贴文件链接下载；license = 输入激活码；admin = 管理员登录
+let inputMode = 'url';
+let activating = false;
+let adminLogining = false;
 
 // ===== emotion-ball 表情引擎 =====
 // 球体 / 眼睛 / 表情 / 粒子全部由引擎在 #eb-render 内渲染；
@@ -73,6 +91,17 @@ function updateBallHover(mx, my, wx, wy) {
   setBallHovered(inBall || inClose);
 }
 
+// 任一工具气泡 / 输入气泡处于展开状态时，悬浮球不再显示拖拽抓手光标，
+// 恢复系统默认箭头（抓手只在没有打开菜单、可直接拖动小球时出现）。
+function anyPanelOpen() {
+  return expanded || docs.open || face.open || album.open || idcard.open
+    || wm.open || fs.open || shred.open || disp.open;
+}
+
+function syncPanelCursor() {
+  document.body.classList.toggle('panel-open', anyPanelOpen());
+}
+
 // 系统文件选择框 / 资源管理器是独立窗口，里面任何一次点击都会被全局轮询判定为
 // 「点到球外面」，从而收起文档气泡。这两个标记用来在这类操作期间屏蔽该判定。
 let docsPickerOpen = false;
@@ -80,8 +109,12 @@ let docsSuppressUntil = 0;
 
 // ===== 消息提示气泡（清理完成、复制成功等，对话冒泡样式） =====
 let msgTimer = null;
+// 未激活提示是「常驻气泡」：点一下就打开激活窗口，不自动消失（否则用户永远点不到）
+let licensePromptOpen = false;
 
 async function showMsg(msg, duration = 2200) {
+  const text = typeof msg === 'string' ? msg : (msg && msg.text) || '';
+  const sticky = !!(msg && typeof msg === 'object' && msg.kind === 'license');
   // 若输入气泡仍展开，先隐藏（兜底；正常调用前已收起）
   if (expanded) {
     bubbleHide(bubble);
@@ -92,7 +125,7 @@ async function showMsg(msg, duration = 2200) {
     statusText.className = 'status-text';
   }
   clearTimeout(msgTimer);
-  msgBubble.textContent = msg;
+  msgBubble.textContent = text;
   // 同一时刻只留一个气泡：文档面板开着时先让它退场，消息结束后再原样放回。
   // 三者共用 bottom:100px / right:22px，且窗口尺寸各按自己那套给（224 / 320 / 224 宽），
   // 直接叠着显示就会互相压住、外层还被裁窄。
@@ -104,11 +137,16 @@ async function showMsg(msg, duration = 2200) {
     if (shred.open) bubbleHide(shredBubble);
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
   }
-  const box = measureMsg(msg);
+  const box = measureMsg(text);
   // 区域始终右锚定：气泡右边距 22，宽度跟着文字走，球的位置不受影响。
   await resizeNow(Math.max(COLLAPSED_SIZE[0], box.width + 44), Math.round(box.height + 112));
   // 等窗口尺寸真正落屏后再播放入场，避免气泡在窗口仍处于收缩尺寸时开始淡入而被裁切
   requestAnimationFrame(() => bubbleShow(msgBubble));
+  if (sticky) {
+    licensePromptOpen = true;
+    msgTimer = null;
+    return;
+  }
   msgTimer = setTimeout(() => {
     bubbleHide(msgBubble);
     if (docs.open) {
@@ -227,8 +265,45 @@ function resizeLater(w, h, delay = BUBBLE_HIDE_MS) {
   }, delay);
 }
 
-async function expand() {
-  if (expanded) return;
+function setInputMode(mode) {
+  inputMode = mode === 'license' ? 'license' : (mode === 'admin' ? 'admin' : 'url');
+  const adminOn = inputMode === 'admin';
+  if (bubbleTitle) {
+    bubbleTitle.textContent = inputMode === 'admin'
+      ? T('license.adminTitle')
+      : (inputMode === 'license' ? T('license.inputTitle') : T('input.title'));
+  }
+  urlInput.placeholder = inputMode === 'license'
+    ? 'DPT-XXXX-XXXX-XXXX-XXXX'
+    : 'https://example.com/file.pdf';
+  urlInput.value = '';
+  // 管理员登录：链接输入框让位给账号/密码两个框
+  urlInput.classList.toggle('hidden', adminOn);
+  adminUser.classList.toggle('hidden', !adminOn);
+  adminPass.classList.toggle('hidden', !adminOn);
+  adminRow.classList.toggle('hidden', !adminOn);
+  if (adminOn) {
+    adminUser.value = '';
+    adminPass.value = '';
+  }
+  setStatus('');
+  progressWrap.classList.add('hidden');
+}
+
+async function expand(mode = 'url') {
+  const want = mode === 'license' ? 'license' : (mode === 'admin' ? 'admin' : 'url');
+  const focusTarget = () => (want === 'admin' ? adminUser : urlInput).focus();
+  // 同一个气泡已经开着就别再重置内容：否则重复的提示会把用户刚输入的激活码清掉
+  if (expanded && inputMode === want) {
+    setTimeout(focusTarget, 50);
+    return;
+  }
+  setInputMode(want);
+  if (expanded) {
+    setTimeout(focusTarget, 50);
+    fitInputBubbleSoon();
+    return;
+  }
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
   if (docs.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || disp.open) {
     if (docs.open) hideDocsPanel();
@@ -249,7 +324,9 @@ async function expand() {
     // 收起已先于入场发生（快速切换）时跳过，避免误弹气泡
     if (!expanded) return;
     bubbleShow(bubble);
-    setTimeout(() => urlInput.focus(), 50);
+    setTimeout(focusTarget, 50);
+    // 管理员登录比链接输入多两个框，气泡更高：入场后按实际高度把窗口补齐
+    fitInputBubbleSoon();
   });
 }
 
@@ -258,6 +335,8 @@ async function collapse() {
   expanded = false;
   bubbleHide(bubble);
   urlInput.value = '';
+  adminUser.value = '';
+  adminPass.value = '';
   progressWrap.classList.add('hidden');
   statusText.textContent = '';
   statusText.className = 'status-text';
@@ -354,14 +433,16 @@ document.addEventListener('mouseleave', () => {
 // ===== 事件绑定 =====
 btn.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  // 原生右键菜单弹出期间，小球不再显示拖拽抓手，避免菜单选择时光标仍是抓取样式；
+  // 菜单关闭后由 ball-hover-clear 事件移除该类（见下方监听）。
+  document.body.classList.add('menu-open');
   window.api.openContextMenu();
 });
 
-// 气泡面板内右键屏蔽：不弹浏览器默认菜单，也不打开工具菜单；悬浮球主体的右键菜单不受影响
+// 整个主窗口屏蔽 WebView2 浏览器默认右键菜单（返回/刷新/另存为/打印/更多工具/检查等）；
+// 小球主体的右键由上面的 btn 监听单独打开原生工具菜单，气泡内右键也一并吞掉。
 document.addEventListener('contextmenu', (e) => {
-  if (e.target.closest('.bubble')) {
-    e.preventDefault();
-  }
+  e.preventDefault();
 });
 
 // 右上角关闭按钮：退出或最小化到托盘（由设置决定）
@@ -376,6 +457,16 @@ bubbleClose.addEventListener('click', (e) => {
   collapse();
 });
 
+// 「请输入激活码」常驻气泡：点气泡本体打开激活窗口，并清掉常驻态
+msgBubble.addEventListener('click', (e) => {
+  if (!licensePromptOpen) return;
+  e.stopPropagation();
+  licensePromptOpen = false;
+  clearTimeout(msgTimer);
+  bubbleHide(msgBubble);
+  window.api.openLicense();
+});
+
 // Esc 收起输入气泡 / 文档面板 / 人脸比对气泡
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
@@ -387,6 +478,7 @@ document.addEventListener('keydown', (e) => {
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (disp.open) hideDispPanel();
 });
 
 // ===== 随机表情池 =====
@@ -495,6 +587,7 @@ function resetIdleTimer() {
 // ===== 眼睛：跟随鼠标（整个屏幕范围，主进程每 33ms 轮询全局鼠标位置） =====
 window.api.onGlobalMouse(({ mx, my, wx, wy }) => {
   updateBallHover(mx, my, wx, wy);
+  syncPanelCursor();
   // 生气表情时取消瞳孔跟随（愤怒的眼神固定）
   if (ball.emotionId === '21') { ball.clearGaze(); return; }
   const rect = btn.getBoundingClientRect();
@@ -509,9 +602,20 @@ window.api.onGlobalMouse(({ mx, my, wx, wy }) => {
   ball.setGaze(dx, dy);
 });
 
-// 输入框回车开始下载
+// 输入框回车：激活码模式走激活，其它走下载
 urlInput.addEventListener('keydown', async (e) => {
-  if (e.key !== 'Enter' || downloading) return;
+  if (e.key !== 'Enter') return;
+  if (inputMode === 'license') {
+    if (activating) return;
+    const code = urlInput.value.trim();
+    if (!code) {
+      setStatus(T('license.needCode'), 'err');
+      return;
+    }
+    await doActivateInBubble(code);
+    return;
+  }
+  if (downloading) return;
   const url = urlInput.value.trim();
   if (!url) {
     setStatus(T('input.needUrl'), 'err');
@@ -524,10 +628,73 @@ urlInput.addEventListener('keydown', async (e) => {
   await doDownload(url);
 });
 
+// ===== 管理员登录（同一个气泡，风格与激活码输入完全一致） =====
+adminUser.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); adminPass.focus(); }
+});
+adminPass.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') { e.preventDefault(); doAdminLoginInBubble(); }
+});
+adminGo.addEventListener('click', () => doAdminLoginInBubble());
+
+async function doAdminLoginInBubble() {
+  if (adminLogining) return;
+  const user = adminUser.value.trim();
+  // 口令只去首尾空白；中间的空格/全角字符属于输入事故，先在本地拦下来，
+  // 不要拿去撞服务端 —— 白烧一次失败次数，5 分钟内错满 3 次就锁 10 分钟。
+  const pass = adminPass.value.trim();
+  if (!user || !pass) {
+    setStatus(T('license.adminNeed'), 'err');
+    return;
+  }
+  if (/[^\x21-\x7E]/.test(pass)) {
+    setStatus(T('license.adminBadChars'), 'err');
+    return;
+  }
+  adminLogining = true;
+  adminGo.disabled = true;
+  setStatus(T('license.adminDoing'));
+  try {
+    const name = await window.api.adminLogin(user, pass);
+    setStatus(T('license.adminOk', { name }), 'ok');
+    showMood('10');
+    setTimeout(() => {
+      if (expanded && inputMode === 'admin') collapse();
+    }, 1400);
+  } catch (err) {
+    setStatus('✗ ' + String(err), 'err');
+    showMood('12');
+    adminPass.focus();
+    adminPass.select();
+  } finally {
+    adminLogining = false;
+    adminGo.disabled = false;
+  }
+}
+
 // ===== 下载 =====
 function setStatus(text, type = '') {
   statusText.textContent = text;
   statusText.className = 'status-text' + (type ? ' ' + type : '');
+  // 状态文字会换行（错误提示可能两三行），气泡变高后要同步把窗口放高，
+  // 否则顶部的标题会被窗口可见区裁掉（气泡是底部锚定的，窗口不够高就往上溢出）
+  fitInputBubbleSoon();
+}
+
+let fitBubbleTimer = null;
+function fitInputBubbleSoon() {
+  clearTimeout(fitBubbleTimer);
+  fitBubbleTimer = setTimeout(fitInputBubble, 60);
+}
+
+async function fitInputBubble() {
+  if (!expanded) return;
+  const h = bubble.offsetHeight;
+  if (!h) return;
+  // 气泡 bottom 是 100px，再留 18px 余量
+  const need = Math.max(EXPANDED_SIZE[1], Math.ceil(h + 100 + 18));
+  if (Math.abs(need - (lastRegion.h || 0)) < 12) return;
+  await resizeWindowSmooth(EXPANDED_SIZE[0], need);
 }
 
 // 进度监听器只注册一次
@@ -595,11 +762,53 @@ async function doDownload(url) {
   }
 }
 
+// 气泡内直接激活：输入框回车 → 校验签名 → 落盘 → 就地解锁，不打开任何窗口
+async function doActivateInBubble(code) {
+  activating = true;
+  setStatus(T('license.activating'));
+  try {
+    await window.api.activate(code);
+    setStatus(T('license.activated'), 'ok');
+    showMood('10');
+    setTimeout(() => {
+      if (!expanded) return;
+      collapse();
+    }, 1200);
+  } catch (err) {
+    setStatus('✗ ' + String(err), 'err');
+    showMood('12');
+  } finally {
+    activating = false;
+  }
+}
+
 // 原生右键菜单关闭后，主进程会通知一次：菜单可能让 WebView 丢失 hover 状态
-window.api.onBallHoverClear(() => setBallHovered(false));
+window.api.onBallHoverClear(() => {
+  setBallHovered(false);
+  document.body.classList.remove('menu-open');
+});
 
 // ===== 主进程触发的事件 =====
-window.api.onActivateInput(() => expand());
+window.api.onActivateInput((payload) => {
+  // 三种用途：license（激活码）、admin（管理员登录）、其余按链接输入处理
+  const raw = payload && payload.mode;
+  const mode = raw === 'license' ? 'license' : (raw === 'admin' ? 'admin' : 'url');
+  expand(mode);
+  // 每日复核发现激活码被作废/解绑时，主进程会带一句原因进来，直接写在气泡状态行
+  if (mode === 'license' && payload && payload.reason) {
+    setStatus('✗ ' + payload.reason, 'err');
+    showMood('12');
+  }
+});
+// 启动补取一次：只在"事件发得比监听还早"时才补弹，用户主动关掉后不会再冒出来
+window.api.promptTake().then((pending) => {
+  if (pending == null || pending === false) return;
+  expand('license');
+  if (typeof pending === 'string' && pending) {
+    setStatus('✗ ' + pending, 'err');
+    showMood('12');
+  }
+}).catch(() => {});
 window.api.onToast((msg) => showMsg(msg));
 // 点击主窗口以外的屏幕任意位置（气泡以外）→ 收起输入气泡与文档面板
 window.api.onOutsideClick(() => {
@@ -620,6 +829,7 @@ window.api.onOutsideClick(() => {
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (disp.open) hideDispPanel();
 });
 
 // 所有声明就绪后启动空闲睡觉计时（2 分钟无点击触发睡觉）
@@ -1317,6 +1527,7 @@ const face = {
   b: [],             // 第二组（自拍照）
   running: false,
   outputs: [],
+  lastPct: 0,
   needModel: false,  // 本地还没缓存模型：面板上提前说明会下载
   pasteTarget: 'a',  // Ctrl+V 粘贴到哪一组：a / b
 };
@@ -1494,11 +1705,12 @@ Array.from(faceGroups.querySelectorAll('.face-group')).forEach((group) => {
 
 function armFaceQuiet() {
   clearTimeout(faceQuietTimer);
+  // 3s 才切不确定态：每张照片的上报间隔不长，1.2s 会和正常进度来回抖。
   faceQuietTimer = setTimeout(() => {
     if (!face.running) return;
     faceRunFill.classList.add('is-indeterminate');
     faceRunPct.textContent = T('docs.working');
-  }, 1200);
+  }, 3000);
 }
 
 function disarmFaceQuiet() {
@@ -1516,6 +1728,7 @@ async function startFaceJob() {
   faceRunLabel.textContent = T('face.runStart');
   faceRunPct.textContent = '0%';
   faceRunFill.style.width = '0%';
+  face.lastPct = 0;
   disarmFaceQuiet();
   armFaceQuiet();
   renderFace();
@@ -1539,6 +1752,13 @@ async function startFaceJob() {
 function onFaceProgress(payload) {
   if (!payload || !face.running) return;
   const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 单调守卫：回退的进度不画，避免进度条倒着走
+  if (pct < face.lastPct) {
+    disarmFaceQuiet();
+    armFaceQuiet();
+    return;
+  }
+  face.lastPct = pct;
   disarmFaceQuiet();
   faceRunFill.style.width = `${pct}%`;
   faceRunPct.textContent = `${Math.round(pct)}%`;
@@ -2058,6 +2278,7 @@ const idcard = {
   stage: 'choose',
   items: [],
   outputs: [],
+  lastPct: 0,
 };
 let idcardPickerOpen = false;
 let idcardSuppressUntil = 0;
@@ -2176,11 +2397,14 @@ async function pickIdcard() {
 
 function armIdcardQuiet() {
   clearTimeout(idcardQuietTimer);
+  // 3s 才切成不确定态：sidecar 现在按页/按文本框上报（约 100ms 一次），
+  // 只有真的断流（比如大 PDF 在渲染某一页）才需要「正在处理」兜底，
+  // 1200ms 会和正常进度之间来回抖。
   idcardQuietTimer = setTimeout(() => {
     if (!idcard.running) return;
     idcardRunFill.classList.add('is-indeterminate');
     idcardRunPct.textContent = T('docs.working');
-  }, 1200);
+  }, 3000);
 }
 
 function disarmIdcardQuiet() {
@@ -2198,6 +2422,7 @@ async function startIdcard() {
   idcardRunLabel.textContent = T('idcard.runStart');
   idcardRunPct.textContent = '0%';
   idcardRunFill.style.width = '0%';
+  idcard.lastPct = 0;
   disarmIdcardQuiet();
   armIdcardQuiet();
   renderIdcard();
@@ -2218,6 +2443,14 @@ async function startIdcard() {
 function onIdcardProgress(payload) {
   if (!payload || !idcard.running) return;
   const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 单调守卫：sidecar 的进度是按单元重算的，异常时可能回退；回退不画，
+  // 否则进度条会倒着走。
+  if (pct < idcard.lastPct) {
+    disarmIdcardQuiet();
+    armIdcardQuiet();
+    return;
+  }
+  idcard.lastPct = pct;
   disarmIdcardQuiet();
   idcardRunFill.style.width = `${pct}%`;
   idcardRunPct.textContent = `${Math.round(pct)}%`;
@@ -2346,6 +2579,7 @@ const wm = {
   strokes: [],     // 缩略图坐标：[{ kind, points, radius, rect }]
   running: false,
   outputs: [],
+  lastPct: 0,
   needModel: false,
   tool: null,       // null = 拖图；'brush' / 'rect' = 标记
   brushRadius: 12,
@@ -2640,11 +2874,12 @@ async function loadWmPaths(paths) {
 
 function armWmQuiet() {
   clearTimeout(wmQuietTimer);
+  // 3s 才切不确定态：sidecar 按水印块上报（约 2s 一块），1.2s 会和正常进度来回抖。
   wmQuietTimer = setTimeout(() => {
     if (!wm.running) return;
     wmRunFill.classList.add('is-indeterminate');
     wmRunPct.textContent = T('docs.working');
-  }, 1200);
+  }, 3000);
 }
 
 function disarmWmQuiet() {
@@ -2684,6 +2919,7 @@ async function startWmJob() {
   wmRunLabel.textContent = T('wm.runStart');
   wmRunPct.textContent = '0%';
   wmRunFill.style.width = '0%';
+  wm.lastPct = 0;
   disarmWmQuiet();
   armWmQuiet();
   renderWm();
@@ -2704,6 +2940,13 @@ async function startWmJob() {
 function onWmProgress(payload) {
   if (!payload || !wm.running) return;
   const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 单调守卫：回退的进度不画，避免进度条倒着走
+  if (pct < wm.lastPct) {
+    disarmWmQuiet();
+    armWmQuiet();
+    return;
+  }
+  wm.lastPct = pct;
   disarmWmQuiet();
   wmRunFill.style.width = `${pct}%`;
   wmRunPct.textContent = `${Math.round(pct)}%`;

@@ -1,9 +1,9 @@
 // 证件 OCR 模型的本地缓存与下发。
 //
-// 选型：PP-OCRv4 检测 + 中文识别 ONNX，全部在本机推理，证件信息不上传云端。
-// 模型与字典首次使用时从 COS 公开直链下载，sha256 校验后缓存到安装目录 data，
-// 之后离线可用。onnxruntime 运行时复用人脸比对那套叠加依赖（同一目录优先复用，
-// 缺失时再下载共享依赖包），不为 OCR 重复打包一份运行时。
+// 选型：PP-OCRv6 det-tiny 检测 + rec-small 识别 ONNX（原生支持简/繁体中文），
+// 全部在本机推理，证件信息不上传云端。模型与字典首次使用时从 COS 公开直链下载，
+// sha256 校验后缓存到安装目录 data，之后离线可用。onnxruntime 运行时复用人脸比对
+// 那套叠加依赖（同一目录优先复用，缺失时再下载共享依赖包），不为 OCR 重复打包一份运行时。
 //
 // 缓存布局（安装目录/data 下）：
 //   idcard/<TAG>/models/det.onnx
@@ -19,18 +19,18 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::AppHandle;
 
-const TAG: &str = "v1";
+const TAG: &str = "v3";
 /// OCR 模型在 COS 上的目录（公开读直链，无签名）。
 const BASE_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/idcard-models/pack";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/idcard-models/pack";
 
-const DET_NAME: &str = "ch_PP-OCRv4_det_infer.onnx";
-const REC_NAME: &str = "ch_PP-OCRv4_rec_infer.onnx";
-const DICT_NAME: &str = "ppocr_keys_v1.txt";
+const DET_NAME: &str = "PP-OCRv6_det_tiny.onnx";
+const REC_NAME: &str = "PP-OCRv6_rec_small.onnx";
+const DICT_NAME: &str = "ppocrv6_dict.txt";
 
 /// 共享 onnxruntime 依赖包（与人脸比对同源，避免重复打包运行时）。
 const DEPS_URL: &str =
-    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/tools/desktop-pet-tool/face-models/pack/face-deps-v1.zip";
+    "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/face-models/pack/face-deps-v1.zip";
 const DEPS_SHA256: &str = "2d97a7ed24da07f879563eb24885c7840c46b6f6c19be8f4da134e1836d67b42";
 const DEPS_BYTES: u64 = 17770995;
 

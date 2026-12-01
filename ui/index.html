@@ -13,6 +13,12 @@
       <button id="bubbleClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
     </div>
     <input type="text" id="urlInput" class="url-input" placeholder="https://example.com/file.pdf" autocomplete="off" spellcheck="false">
+    <!-- 管理员登录也用这个气泡：多两个输入框 + 一个登录按钮，风格完全跟气泡一致 -->
+    <input type="text" id="adminUser" class="url-input admin-field hidden" data-i18n-placeholder="license.adminUser" placeholder="账号" autocomplete="off" spellcheck="false">
+    <input type="password" id="adminPass" class="url-input admin-field hidden" data-i18n-placeholder="license.adminPass" placeholder="密码" autocomplete="off" spellcheck="false">
+    <div id="adminRow" class="admin-row hidden">
+      <button id="adminGo" class="primary-btn" data-i18n="license.adminLogin">登录</button>
+    </div>
     <div id="progressWrap" class="progress-wrap hidden">
       <div class="progress-bar"><div id="progressFill" class="progress-fill"></div></div>
       <div id="progressText" class="progress-text" data-i18n="input.prepare">准备中…</div>
