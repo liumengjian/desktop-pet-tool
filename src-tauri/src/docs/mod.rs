@@ -261,6 +261,7 @@ fn unique_path(dir: &Path, stem: &str, suffix: &str, ext: &str) -> PathBuf {
 
 #[tauri::command]
 pub async fn docs_pick_files(app: AppHandle) -> Result<Vec<String>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         app.dialog()
@@ -371,6 +372,7 @@ fn emit_mood(app: &AppHandle, mood: &str) {
 
 #[tauri::command]
 pub async fn docs_start(app: AppHandle, state: State<'_, DocsState>, job: JobRequest) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有任务在进行中", "A task is already running"));
     }
@@ -421,6 +423,7 @@ pub fn docs_cancel(state: State<'_, DocsState>) {
 
 #[tauri::command]
 pub fn docs_open_outdir(app: AppHandle, paths: Option<Vec<String>>) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }

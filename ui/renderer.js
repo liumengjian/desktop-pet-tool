@@ -153,10 +153,13 @@ let trSuppressUntil = 0;
 let msgTimer = null;
 // 未激活提示是「常驻气泡」：点一下就打开激活窗口，不自动消失（否则用户永远点不到）
 let licensePromptOpen = false;
+// 到点提醒气泡同样是常驻的：不自动消失，点它打开今日待办面板
+let remindPromptOpen = false;
 
 async function showMsg(msg, duration = 2200) {
   const text = typeof msg === 'string' ? msg : (msg && msg.text) || '';
-  const sticky = !!(msg && typeof msg === 'object' && msg.kind === 'license');
+  const kind = (msg && typeof msg === 'object' && msg.kind) || '';
+  const sticky = kind === 'license' || kind === 'remind';
   // 若输入气泡仍展开，先隐藏（兜底；正常调用前已收起）
   if (expanded) {
     bubbleHide(bubble);
@@ -167,6 +170,8 @@ async function showMsg(msg, duration = 2200) {
     statusText.className = 'status-text';
   }
   clearTimeout(msgTimer);
+  licensePromptOpen = kind === 'license' && sticky;
+  remindPromptOpen = kind === 'remind' && sticky;
   msgBubble.textContent = text;
   // 提前摘掉 display:none：入场动画仍等窗口尺寸落屏后在下一帧才播（此时 opacity 为 0，
   // 看不见），但「气泡已经在屏上」这件事从此可被 msgBubbleOpen() 读到，
@@ -189,7 +194,8 @@ async function showMsg(msg, duration = 2200) {
   // 等窗口尺寸真正落屏后再播放入场，避免气泡在窗口仍处于收缩尺寸时开始淡入而被裁切
   requestAnimationFrame(() => bubbleShow(msgBubble));
   if (sticky) {
-    licensePromptOpen = true;
+    if (kind === 'license') licensePromptOpen = true;
+    if (kind === 'remind') remindPromptOpen = true;
     msgTimer = null;
     return;
   }
@@ -230,10 +236,12 @@ let EXPANDED_SIZE = [264, 232];
 // 球体是 SVG 画的，颜色由引擎的主题色给；大小走 CSS 变量 --ball-size，
 // 气泡、进度环、可点击区域全部由它推导，改一个地方就够。
 const BALL_DEFAULT_COLOR = '#F3F0EA';
-const BALL_MIN_SIZE = 48;
-const BALL_MAX_SIZE = 96;
+const BALL_MIN_SIZE = 56;
+const BALL_MAX_SIZE = 200;
 let ballSize = 64;
 let ballColor = BALL_DEFAULT_COLOR;
+// 眼睛颜色：空串 = 自动（按体色明暗配深浅），否则是 #RRGGBB
+let ballEyeColor = '';
 
 // 体色偏亮用深色眼睛，偏暗用浅色眼睛，避免「黑球看不清眼」
 function eyeColorFor(hex) {
@@ -251,9 +259,22 @@ function normalizeBallSize(v) {
   return Math.min(BALL_MAX_SIZE, Math.max(BALL_MIN_SIZE, Math.round(n)));
 }
 
+// 眼睛颜色只认 #RRGGBB，其它（含空串）一律当「自动」
+function normalizeBallEyeColor(v) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(v || '').trim());
+  return m ? '#' + m[1].toUpperCase() : '';
+}
+
 // 窗口底部留给球的竖向高度（球 + 上下留白）。所有面板的高度都是「内容 + 这块」算的。
 function ballArea() {
   return ballSize + 48;
+}
+
+// 面板实际能用的最大高度：主窗口 620 减去「球 + 留白」后剩下的空间。
+// 球径可调到 200，球越大留给上方气泡的高度越少，这里必须跟着缩，
+// 否则气泡顶到窗口外面会被裁掉（各面板的 `xxx_MAX_H` 仍作为设计上限）。
+function panelMaxH(designMax) {
+  return Math.min(designMax, Math.max(160, DESIGN_H - ballArea()));
 }
 
 // 把配置文件里的外观项落到界面上：球径走 CSS 变量 + 可点击区域，主题色走引擎主题
@@ -261,13 +282,17 @@ function applyBallAppearance(cfg) {
   if (!cfg) return;
   const color = /^#[0-9a-f]{6}$/i.test(String(cfg.ballColor || '')) ? cfg.ballColor : BALL_DEFAULT_COLOR;
   ballColor = color;
+  const eye = normalizeBallEyeColor(cfg.ballEyeColor);
+  ballEyeColor = eye;
   // 主题色就是默认米白时，回到引擎自带的柔光配色（不加镜面高光），保持原样；
   // 其它颜色才走「高光 + 更深暗部」的自定义分支，换色后球体依然是圆的。
   if (color.toUpperCase() === BALL_DEFAULT_COLOR.toUpperCase()) {
     ball.setTheme(null);
   } else {
-    ball.setTheme(color, eyeColorFor(color));
+    ball.setTheme(color, eye || eyeColorFor(color));
   }
+  // 眼睛颜色单独下发：体色是默认米白时也能只换眼睛，不会连带打开镜面高光
+  ball.setEyeColor(eye || null);
 
   const size = normalizeBallSize(cfg.ballSize != null ? cfg.ballSize : ballSize);
   if (size === ballSize) return;
@@ -379,14 +404,14 @@ function collectHitShapes() {
   // 右上角关闭按钮：不 hover 时是透明的（opacity:0），这时不该占位。
   // 位置用 getBoundingClientRect：hover 时球 scale(1.06)，这个 × 是球的子元素也跟着
   // 放大外移，按布局盒子算会切掉它外沿一条。
-  // 再外扩 2px：SetWindowRgn 的圆形边缘是硬邦邦的多边形（不带抗锯齿），
-  // 裁剪边正好压在 × 自己的平滑边缘上时，看起来就是被“削平”了。
+  // 外扩 3px：SetWindowRgn 的圆角区域是硬邦邦的多边形（不带抗锯齿），
+  // 裁剪边正好压在 × 自己的平滑边缘上时，看起来就是被“削平”；多留一点余量避免削边。
   // 淡出期间（opacity 还在过渡）也要继续占位，否则 × 会一边变淡一边被裁。
   const closeOpacity = parseFloat(getComputedStyle(miniClose).opacity || '0');
   if (ballHovered || closeOpacity > 0.01) {
     const cr = miniClose.getBoundingClientRect();
     if (cr.width >= 2 && cr.height >= 2) {
-      const pad = 2;
+      const pad = 3;
       const w = cr.width + pad * 2;
       shapes.push({
         kind: 'rect',
@@ -456,6 +481,10 @@ function watchShapeSize(el) {
   if (shapeObserver) shapeObserver.observe(el);
 }
 document.querySelectorAll('.bubble').forEach(watchShapeSize);
+// 悬浮球本体与关闭按钮同样纳入形状监听：尺寸/位置（球径、主题色切换、引擎重排）
+// 变化后自动补报一次可见区域，避免边缘被旧的裁剪矩形/圆角裁掉。
+watchShapeSize(btn);
+watchShapeSize(miniClose);
 
 // 窗口自身尺寸固定（DESIGN_W×DESIGN_H），可见范围完全由形状决定；
 // 这个函数保留成「布局变了，重报一次形状」的语义，避免改动各处调用点。
@@ -564,7 +593,7 @@ async function expand(mode = 'url') {
     if (rail.open) hideRailPanel();
     if (room.open) hideRoomPanel();
     if (disp.open) hideDispPanel();
-    if (todo.open) hideTodoPanel();
+    if (todo.open) hideTodoPanel();   // 输入气泡要占这个位置，提醒气泡也得先让开
     // 等面板退场（200ms）再缩窗口，否则 320 宽的面板会在淡出途中被 264 的窗口裁掉左边一截
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
   }
@@ -700,6 +729,12 @@ document.addEventListener('mouseleave', () => {
     dragArmed = false;
     window.api.stopDrag();
   }
+});
+
+// 拖动结束（松手）后补报一次可见区域：窗口平移过程中裁剪区域若没跟着刷新，
+// 球在新位置的边角/右上角关闭按钮可能被旧区域裁掉，这里强制重算一次兜底。
+document.addEventListener('mouseup', () => {
+  syncHitShapes();
 });
 
 // ===== 右键悬浮球：自定义菜单 =====
@@ -1084,6 +1119,16 @@ bubbleClose.addEventListener('click', (e) => {
 
 // 「请输入激活码」常驻气泡：点气泡本体打开激活窗口，并清掉常驻态
 msgBubble.addEventListener('click', (e) => {
+  // 到点提醒气泡：点它就看今天的待办明细
+  if (remindPromptOpen) {
+    e.stopPropagation();
+    remindPromptOpen = false;
+    clearTimeout(msgTimer);
+    bubbleHide(msgBubble);
+    todo.picked = false;
+    openTodoPanel();
+    return;
+  }
   if (!licensePromptOpen) return;
   e.stopPropagation();
   licensePromptOpen = false;
@@ -1612,7 +1657,7 @@ let docsQuietTimer = 0;      // 进度静默计时器：超时就把进度条切
 async function docsLayout() {
   clearTimeout(docsBubble._hideTimer);
   docsBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(DOCS_MAX_H, Math.max(160, docsBubble.offsetHeight));
+  const h = Math.min(panelMaxH(DOCS_MAX_H), Math.max(160, docsBubble.offsetHeight));
   await resizeNow(DOCS_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (docs.open) bubbleShow(docsBubble);
@@ -1639,7 +1684,11 @@ async function hideOtherToolBubbles(except) {
   if (except !== 'tr' && trState.open) { hideTrPanel(); any = true; }
   if (except !== 'todo' && todo.open) { hideTodoPanel(); any = true; }
   // 消息提示气泡也占同一个位置，一并退场
-  if (!msgBubble.classList.contains('hidden')) { bubbleHide(msgBubble); any = true; }
+  if (!msgBubble.classList.contains('hidden')) {
+    bubbleHide(msgBubble);
+    remindPromptOpen = false;
+    any = true;
+  }
   // 等淡出动画走完再让新面板入场，否则两块气泡会短暂压在一起
   if (any) await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
 }
@@ -2197,7 +2246,7 @@ let faceQuietTimer = 0;
 async function faceLayout() {
   clearTimeout(faceBubble._hideTimer);
   faceBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(FACE_MAX_H, Math.max(160, faceBubble.offsetHeight));
+  const h = Math.min(panelMaxH(FACE_MAX_H), Math.max(160, faceBubble.offsetHeight));
   await resizeNow(FACE_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (face.open) bubbleShow(faceBubble);
@@ -2569,7 +2618,7 @@ let albumQuietTimer = 0;
 async function albumLayout() {
   clearTimeout(albumBubble._hideTimer);
   albumBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(ALBUM_MAX_H, Math.max(160, albumBubble.offsetHeight));
+  const h = Math.min(panelMaxH(ALBUM_MAX_H), Math.max(160, albumBubble.offsetHeight));
   await resizeNow(ALBUM_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (album.open) bubbleShow(albumBubble);
@@ -2945,7 +2994,7 @@ let idcardQuietTimer = 0;
 async function idcardLayout() {
   clearTimeout(idcardBubble._hideTimer);
   idcardBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(IDCARD_MAX_H, Math.max(160, idcardBubble.offsetHeight));
+  const h = Math.min(panelMaxH(IDCARD_MAX_H), Math.max(160, idcardBubble.offsetHeight));
   await resizeNow(IDCARD_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (idcard.open) bubbleShow(idcardBubble);
@@ -3236,7 +3285,7 @@ let railQuietTimer = 0;
 async function railLayout() {
   clearTimeout(railBubble._hideTimer);
   railBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(RAIL_MAX_H, Math.max(160, railBubble.offsetHeight));
+  const h = Math.min(panelMaxH(RAIL_MAX_H), Math.max(160, railBubble.offsetHeight));
   await resizeNow(RAIL_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (rail.open) bubbleShow(railBubble);
@@ -3536,7 +3585,7 @@ let ddSuppressUntil = 0;
 async function ddLayout() {
   clearTimeout(ddBubble._hideTimer);
   ddBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(DD_MAX_H, Math.max(160, ddBubble.offsetHeight));
+  const h = Math.min(panelMaxH(DD_MAX_H), Math.max(160, ddBubble.offsetHeight));
   await resizeNow(DD_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => { if (dd.open) bubbleShow(ddBubble); });
 }
@@ -3832,7 +3881,7 @@ let roomSuppressUntil = 0;
 async function roomLayout() {
   clearTimeout(roomBubble._hideTimer);
   roomBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(ROOM_MAX_H, Math.max(160, roomBubble.offsetHeight));
+  const h = Math.min(panelMaxH(ROOM_MAX_H), Math.max(160, roomBubble.offsetHeight));
   await resizeNow(ROOM_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (room.open) bubbleShow(roomBubble);
@@ -4110,7 +4159,7 @@ function exHumanSize(bytes) {
 async function exLayout() {
   clearTimeout(exBubble._hideTimer);
   exBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(EX_MAX_H, Math.max(160, exBubble.offsetHeight));
+  const h = Math.min(panelMaxH(EX_MAX_H), Math.max(160, exBubble.offsetHeight));
   await resizeNow(EX_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (exState.open) bubbleShow(exBubble);
@@ -4439,7 +4488,7 @@ let wmQuietTimer = 0;
 async function wmLayout() {
   clearTimeout(wmBubble._hideTimer);
   wmBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(WM_MAX_H, Math.max(160, wmBubble.offsetHeight));
+  const h = Math.min(panelMaxH(WM_MAX_H), Math.max(160, wmBubble.offsetHeight));
   await resizeNow(WM_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (wm.open) bubbleShow(wmBubble);
@@ -5136,7 +5185,7 @@ let fsRenderTimer = 0;
 async function fsLayout() {
   clearTimeout(fsBubble._hideTimer);
   fsBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(FS_MAX_H, Math.max(160, fsBubble.offsetHeight));
+  const h = Math.min(panelMaxH(FS_MAX_H), Math.max(160, fsBubble.offsetHeight));
   fs.lastH = h;
   await resizeNow(FS_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
@@ -5301,7 +5350,7 @@ function scheduleFsRender(forceLayout = false) {
     fsRenderTimer = 0;
     if (!fs.open) return;
     renderFs();
-    const h = Math.min(FS_MAX_H, Math.max(160, fsBubble.offsetHeight));
+    const h = Math.min(panelMaxH(FS_MAX_H), Math.max(160, fsBubble.offsetHeight));
     if (forceLayout || Math.abs(h - fs.lastH) > 2) fsLayout();
   }, 150);
 }
@@ -5547,7 +5596,7 @@ const shred = {
 async function shredLayout() {
   clearTimeout(shredBubble._hideTimer);
   shredBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(SHRED_MAX_H, Math.max(160, shredBubble.offsetHeight));
+  const h = Math.min(panelMaxH(SHRED_MAX_H), Math.max(160, shredBubble.offsetHeight));
   shred.lastH = h;
   await resizeNow(SHRED_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
@@ -5938,7 +5987,7 @@ function toneKelvin(tone) {
 async function dispLayout() {
   clearTimeout(dispBubble._hideTimer);
   dispBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(DISP_MAX_H, Math.max(150, dispBubble.offsetHeight));
+  const h = Math.min(panelMaxH(DISP_MAX_H), Math.max(150, dispBubble.offsetHeight));
   await resizeNow(DISP_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (disp.open) bubbleShow(dispBubble);
@@ -6352,7 +6401,7 @@ async function trLayout() {
   if (!trState.open) return;
   clearTimeout(trBubble._hideTimer);
   trBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(TR_MAX_H, Math.max(160, trBubble.offsetHeight));
+  const h = Math.min(panelMaxH(TR_MAX_H), Math.max(160, trBubble.offsetHeight));
   trState.lastH = h;
   await resizeNow(TR_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
@@ -6694,6 +6743,14 @@ function todoItemEl(item, readonly) {
   row.append(check, text);
 
   if (!readonly) {
+    // 双击整行改内容（点勾选圈 / 删除按钮时不触发）
+    row.title = T('todo.dblEdit');
+    row.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input')) return;
+      todoStartEdit(item, row, text);
+    });
+    check.addEventListener('dblclick', (e) => e.stopPropagation());
+
     const del = document.createElement('button');
     del.type = 'button';
     del.className = 'todo-del';
@@ -6706,6 +6763,58 @@ function todoItemEl(item, readonly) {
     row.appendChild(del);
   }
   return row;
+}
+
+// 双击进入行内修改：回车保存、Esc 放弃、失焦也保存
+function todoStartEdit(item, row, textEl) {
+  if (row.querySelector('.todo-text-edit')) return;
+  const inp = document.createElement('input');
+  inp.className = 'todo-text-edit';
+  inp.type = 'text';
+  inp.maxLength = TODO_MAX_LEN;
+  inp.value = item.content;
+  row.replaceChild(inp, textEl);
+  inp.focus();
+  inp.select();
+
+  let settled = false;
+  const finish = (save) => {
+    if (settled) return;
+    settled = true;
+    const val = inp.value.trim();
+    if (!save || !val || val === item.content) {
+      todoRender();
+      return;
+    }
+    invoke('todo_update', { id: item.id, content: val })
+      .then(() => {
+        item.content = val;
+        todo.err = '';
+        todoRender();
+        todoLayout();
+      })
+      .catch((err) => {
+        todo.err = T('todo.updateFailed', { err: String(err) });
+        todoRender();
+        todoLayout();
+      });
+  };
+
+  inp.addEventListener('keydown', (e) => {
+    e.stopPropagation();
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      finish(true);
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      finish(false);
+    }
+  });
+  // 输入框自己吃掉这些事件：否则会触发气泡的「点外面关闭」和拖动
+  ['pointerdown', 'click', 'dblclick'].forEach((t) => {
+    inp.addEventListener(t, (e) => e.stopPropagation());
+  });
+  inp.addEventListener('blur', () => finish(true));
 }
 
 function todoRender() {
@@ -6785,13 +6894,63 @@ function todoRender() {
 
 async function todoLayout() {
   clearTimeout(todoBubble._hideTimer);
+  const wasHidden = todoBubble.classList.contains('hidden');
   todoBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(TODO_MAX_H, Math.max(180, todoBubble.offsetHeight));
+
+  // 高度跟着条数变，用 0.3s 过渡：先量内容真实高度，再把上次的高度设回去当起点
+  const prevH = todoBubble._h || 0;
+  todoBubble.style.height = 'auto';
+  // 列表默认整段铺开（不滚动）；先把极端情况留下的内联高度清掉再量
+  todoList.style.maxHeight = '';
+  todoList.style.overflowY = '';
+  const autoH = todoBubble.offsetHeight;
+  const maxH = panelMaxH(TODO_MAX_H);
+  const h = Math.min(maxH, Math.max(180, autoH));
+
+  // 条目多到超出窗口能显示的高度时才让列表自己滚，否则整段展示
+  if (autoH > maxH) {
+    const room = todoList.offsetHeight - (autoH - maxH);
+    todoList.style.maxHeight = Math.max(60, room) + 'px';
+    todoList.style.overflowY = 'auto';
+  }
+  todoBubble._h = h;
+
+  if (!prevH || wasHidden) {
+    todoBubble.style.height = h + 'px';        // 首次打开 / 重新打开：直接给高度，不播过渡
+  } else if (Math.abs(prevH - h) > 1) {
+    todoBubble.style.height = prevH + 'px';
+    void todoBubble.offsetHeight;              // 强制一次回流，让起点生效
+    todoBubble.classList.add('resizing');
+    requestAnimationFrame(() => {
+      todoBubble.style.height = h + 'px';
+    });
+    clearTimeout(todoBubble._hTimer);
+    // 过渡结束就撤掉裁切，气泡小尾巴（::after）立刻回来
+    todoBubble._hTimer = setTimeout(() => {
+      todoBubble.classList.remove('resizing');
+      todoBubble.style.height = h + 'px';
+    }, 330);
+  }
+
   todo.lastH = h;
   await resizeNow(TODO_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (todo.open) bubbleShow(todoBubble);
   });
+}
+
+// 到点提醒：球左右晃三下（CSS 动画），晃完自动摘掉类名
+function flashRemind() {
+  if (!btn) return;
+  btn.classList.remove('remind');
+  void btn.offsetWidth;   // 强制回流：连着提醒两次也能重新播一遍
+  btn.classList.add('remind');
+  setTimeout(() => btn.classList.remove('remind'), 2000);
+}
+
+// 临时诊断：把提醒链路的关键节点写进 %TEMP%\dpt-remind.log
+function remindDbg(msg) {
+  try { invoke('ui_log', { msg: String(msg) }); } catch (err) { /* 排查用，失败忽略 */ }
 }
 
 async function openTodoPanel() {
@@ -6923,6 +7082,7 @@ async function todoSetFloat(on) {
 
 todoClose.addEventListener('click', (e) => {
   e.stopPropagation();
+  // × 是用户明确的关闭动作：提醒气泡也在这里才收
   hideTodoPanel();
 });
 
@@ -6975,6 +7135,16 @@ todoFloatOn.addEventListener('change', (e) => {
 // 菜单打开（Rust 侧只 emit，不建窗口）；后端变了 / 跨过 0 点也在这里同步
 try {
   window.__TAURI__.event.listen('todo-open', () => { openTodoPanel(); });
+  // 到点唤醒：球晃两下，再弹一条「今天还有 N 项待办没完成」的提醒气泡。
+  // 这条气泡是常驻的：点窗口空白 / 点窗口外都不会收，点 × 也不收（它没有 ×），
+  // 只有点气泡本体（打开今日待办面板）或被别的气泡顶掉时才消失。
+  window.__TAURI__.event.listen('todo-remind', (e) => {
+    flashRemind();
+    const n = Number(e && e.payload) || 0;
+    remindDbg(`got todo-remind n=${n}`);
+    showMsg({ text: T('remind.todoLeft', { n }), kind: 'remind' })
+      .catch((err) => remindDbg(`showMsg failed: ${err && err.message ? err.message : err}`));
+  });
   window.__TAURI__.event.listen('todo-changed', () => {
     if (todo.open) todoReloadSoon(30);
   });

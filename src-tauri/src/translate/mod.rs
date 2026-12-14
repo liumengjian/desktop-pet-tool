@@ -50,6 +50,7 @@ fn client(secs: u64) -> Result<reqwest::Client, String> {
 /// 文本翻译：源语言交给服务端按 auto 自动识别
 #[tauri::command]
 pub async fn tr_text(app: AppHandle, text: String, to: String) -> Result<Value, String> {
+    crate::license::gate()?;
     if text.trim().is_empty() {
         return Err(tr("请先输入要翻译的文字", "Type something to translate"));
     }
@@ -70,6 +71,7 @@ pub async fn tr_text(app: AppHandle, text: String, to: String) -> Result<Value, 
 /// 选文档（只给文档翻译支持的格式）
 #[tauri::command]
 pub async fn tr_pick(app: AppHandle) -> Result<Vec<String>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         app.dialog()
@@ -96,6 +98,7 @@ pub async fn tr_pick(app: AppHandle) -> Result<Vec<String>, String> {
 /// 文档翻译：文件原样上传到自己的服务端，由服务端转给百度，返回任务 id
 #[tauri::command]
 pub async fn tr_doc(app: AppHandle, path: String, to: String) -> Result<Value, String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     let base = crate::license::api_base(&app);
     let p = PathBuf::from(&path);
@@ -138,6 +141,7 @@ pub async fn tr_doc(app: AppHandle, path: String, to: String) -> Result<Value, S
 /// 查询文档翻译进度（status：0 翻译中 / 1 成功 / 2 失败）
 #[tauri::command]
 pub async fn tr_status(app: AppHandle, request_id: String) -> Result<Value, String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     let base = crate::license::api_base(&app);
     let url = format!("{}/translate/doc/status", base.trim_end_matches('/'));
@@ -170,6 +174,7 @@ pub async fn tr_download(
     name: String,
     format: String,
 ) -> Result<Value, String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     let base = crate::license::api_base(&app);
     let url = format!("{}/translate/doc/download", base.trim_end_matches('/'));
@@ -216,6 +221,7 @@ pub async fn tr_download(
 /// 打开临时文件夹（译文的落点，与其它工具一致）
 #[tauri::command]
 pub fn tr_open_outdir(app: AppHandle) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, &[])
 }

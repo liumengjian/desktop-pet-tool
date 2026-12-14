@@ -431,6 +431,7 @@ pub fn apply_saved(app: &AppHandle) {
 
 #[tauri::command]
 pub async fn display_screens(app: AppHandle) -> Result<Vec<ScreenDto>, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || refresh(&handle))
         .await
@@ -445,6 +446,7 @@ pub async fn display_apply(
     tone: u32,
     save: bool,
 ) -> Result<ApplyOut, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || apply(&handle, index, brightness, tone, save))
         .await
@@ -454,6 +456,7 @@ pub async fn display_apply(
 /// 恢复默认：亮度 100、色温 0（6500K）。index 为 None 时作用于全部屏幕。
 #[tauri::command]
 pub async fn display_reset(app: AppHandle, index: Option<usize>) -> Result<(), String> {
+    crate::license::gate()?;
     let handle = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let dtos = refresh(&handle);

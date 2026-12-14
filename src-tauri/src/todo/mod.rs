@@ -119,6 +119,7 @@ fn emit_changed(app: &AppHandle) {
 /// 按日期区间取待办：气泡一次取整月（用来点日历上的小圆点），悬浮窗只取今天。
 #[tauri::command]
 pub async fn todo_list(app: AppHandle, from: String, to: String) -> Result<Vec<TodoItem>, String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     let v = post(
         &app,
@@ -135,6 +136,7 @@ pub async fn todo_list(app: AppHandle, from: String, to: String) -> Result<Vec<T
 
 #[tauri::command]
 pub async fn todo_add(app: AppHandle, day: String, content: String) -> Result<TodoItem, String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     let v = post(
         &app,
@@ -155,6 +157,7 @@ pub async fn todo_update(
     content: Option<String>,
     done: Option<bool>,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     // 只把真正要改的字段放进请求体：content / done 传 null 会被服务端当成
     // 「把内容清空」而报「待办内容不能为空」（勾选完成时就是这条报错）。
@@ -173,6 +176,7 @@ pub async fn todo_update(
 
 #[tauri::command]
 pub async fn todo_delete(app: AppHandle, id: u64) -> Result<(), String> {
+    crate::license::gate()?;
     let code = license_code(&app)?;
     post(
         &app,
@@ -220,6 +224,7 @@ pub fn set_float(app: &AppHandle, on: bool) {
 
 #[tauri::command]
 pub async fn todo_float_set(app: AppHandle, on: bool) -> Result<bool, String> {
+    crate::license::gate()?;
     set_float(&app, on);
     Ok(on)
 }
@@ -287,6 +292,8 @@ fn build_float(app: &AppHandle) {
         return;
     }
     match WebviewWindowBuilder::new(app, FLOAT_LABEL, WebviewUrl::App("todofloat.html".into()))
+        // 关掉 webview 自带的 devtools：否则右键菜单里的「检查」能直接进调试器
+        .devtools(false)
         .title("")
         .inner_size(FLOAT_W, FLOAT_H)
         .decorations(false)
@@ -305,7 +312,15 @@ fn build_float(app: &AppHandle) {
                 apply_glass(h.0 as isize);
             }
             place_float_top_right(&win);
-            let _ = win.show();
+            // 先不显示：页面排好版会自己调高度再 show，否则会先按默认高度闪一下。
+            // 万一页面没跑起来，1.5 秒后兜底显示出来。
+            let fallback = win.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(1500));
+                if !fallback.is_visible().unwrap_or(true) {
+                    let _ = fallback.show();
+                }
+            });
         }
         Err(e) => eprintln!("创建待办悬浮窗失败: {e}"),
     }
@@ -402,6 +417,125 @@ pub fn local_today() -> String {
     format!("{:04}-{:02}-{:02}", st.wYear, st.wMonth, st.wDay)
 }
 
+/// 当前本地时间 "HH:MM"，和配置里的提醒时间点同格式，可直接字符串比较。
+fn local_hm() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}", st.wHour, st.wMinute)
+}
+
+/// 当前本地时间 "HH:MM:SS"，只用于提醒日志
+fn local_hms() -> String {
+    let st = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    format!("{:02}:{:02}:{:02}", st.wHour, st.wMinute, st.wSecond)
+}
+
+/// 提醒相关的诊断日志：写到 %TEMP%\dpt-remind.log，追加，不阻塞（失败也不管）
+fn remind_log(msg: &str) {
+    use std::io::Write;
+    let path = std::env::temp_dir().join("dpt-remind.log");
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+    {
+        let _ = writeln!(f, "{} {}", local_hms(), msg);
+    }
+}
+
+/// 今天还有多少条没勾完的待办。
+/// 返回 None = 这轮查不到（未激活 / 网络异常），调用方跳过本次提醒、下轮再试。
+async fn undone_today(app: &AppHandle) -> Option<usize> {
+    if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
+        remind_log("skip: not licensed");
+        return None;
+    }
+    let code = match license_code(app) {
+        Ok(c) => c,
+        Err(e) => {
+            remind_log(&format!("skip: no code ({e})"));
+            return None;
+        }
+    };
+    let day = local_today();
+    let body = json!({ "code": code, "from": day, "to": day });
+    let v = match post(app, "/api/todo/list", body).await {
+        Ok(v) => v,
+        Err(e) => {
+            remind_log(&format!("list failed: {e}"));
+            return None;
+        }
+    };
+    let Some(items) = v["items"].as_array() else {
+        remind_log(&format!("list bad shape: {v}"));
+        return None;
+    };
+    let undone = items
+        .iter()
+        .filter(|it| it["done"].as_bool() != Some(true))
+        .count();
+    remind_log(&format!("list ok: total={} undone={undone}", items.len()));
+    Some(undone)
+}
+
+/// 到点唤醒：把主窗口（悬浮球）叫到前台，再让前端弹一条「还有 N 项待办没完成」的提醒气泡。
+fn wake_for_remind(app: &AppHandle, n: usize) {
+    let Some(w) = app.get_webview_window(MAIN_LABEL) else {
+        remind_log("wake: main window not found");
+        return;
+    };
+    if w.is_minimized().unwrap_or(false) {
+        let _ = w.unminimize();
+    }
+    let _ = w.show();
+    let _ = w.set_focus();
+    match w.emit("todo-remind", n) {
+        Ok(_) => remind_log(&format!("wake: emitted todo-remind n={n}")),
+        Err(e) => remind_log(&format!("wake: emit failed {e}")),
+    }
+}
+
+/// 每 20 秒被调用一次：到了配置的提醒时间、当天还没提醒过、且有未完成待办，就唤醒。
+/// 只比 "HH:MM" 字符串，所以电脑睡眠错过整点后再醒来也会补一次（一天一次）。
+/// 查询放到 tokio 任务里做，巡检线程本身绝不阻塞（避免卡住/panic 把线程弄死）。
+fn check_remind(app: &AppHandle, today: &str, last: &std::sync::Arc<std::sync::Mutex<String>>) {
+    let (on, at) = {
+        let state = app.state::<crate::AppState>();
+        let cfg = state.config.lock().unwrap();
+        (cfg.todo_remind_on, cfg.todo_remind_at.clone())
+    };
+    if !on || at.is_empty() || local_hm().as_str() < at.as_str() {
+        return;
+    }
+    let key = format!("{today} {at}");
+    {
+        // 同一天同一个时间点只提醒一次；把时间点也记进 key，改过时间就按新时间重新算
+        let mut g = last.lock().unwrap();
+        if *g == key {
+            return;
+        }
+        *g = key;
+    }
+    remind_log(&format!("due at {at}, querying"));
+    let app2 = app.clone();
+    let last2 = last.clone();
+    tauri::async_runtime::spawn(async move {
+        match undone_today(&app2).await {
+            Some(0) => return,
+            Some(n) => wake_for_remind(&app2, n),
+            // 查不到（未激活 / 网络异常）：放开占位，20 秒后重试
+            None => {
+                *last2.lock().unwrap() = String::new();
+            }
+        }
+    });
+}
+
+/// 前端诊断日志（临时排障用）：写进同一份 dpt-remind.log，确认提醒事件有没有到前端
+#[tauri::command]
+pub fn ui_log(msg: String) {
+    remind_log(&format!("ui: {msg}"));
+}
+
 /// 启动时调用一次：按配置决定要不要直接拉起悬浮窗，并开启跨日巡检。
 pub fn start(app: &AppHandle) {
     let on = app.state::<crate::AppState>().config.lock().unwrap().todo_float;
@@ -413,6 +547,17 @@ pub fn start(app: &AppHandle) {
     let app_t = app.clone();
     std::thread::spawn(move || {
         let mut last = local_today();
+        {
+            // 启动自检日志：确认巡检线程起来了、读到的时间点是什么
+            let state = app_t.state::<crate::AppState>();
+            let cfg = state.config.lock().unwrap();
+            remind_log(&format!(
+                "watch started: on={} at={} today={last}",
+                cfg.todo_remind_on, cfg.todo_remind_at
+            ));
+        }
+        // 上一次已经提醒过的日期：同一天只提醒一次（跨线程共享）
+        let reminded = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
         loop {
             // 20 秒一轮：跨过 0 点最多 20 秒后换新一天；睡眠休眠唤醒后也能立刻纠偏
             std::thread::sleep(Duration::from_secs(20));
@@ -420,8 +565,9 @@ pub fn start(app: &AppHandle) {
             if now != last {
                 let _ = app_t.emit_to(FLOAT_LABEL, EVENT_DAY_CHANGED, now.clone());
                 let _ = app_t.emit_to(MAIN_LABEL, EVENT_DAY_CHANGED, now.clone());
-                last = now;
+                last = now.clone();
             }
+            check_remind(&app_t, &now, &reminded);
         }
     });
 }

@@ -154,6 +154,7 @@ pub fn shred_take_pending(app: AppHandle, state: State<'_, ShredState>) -> Vec<S
 /// 测量待粉碎目标。遍历可能很慢（大文件夹），丢到阻塞线程里跑，别卡界面。
 #[tauri::command]
 pub async fn shred_inspect(paths: Vec<String>) -> Result<Vec<ShredItem>, String> {
+    crate::license::gate()?;
     tauri::async_runtime::spawn_blocking(move || inspect(paths))
         .await
         .map_err(|e| e.to_string())
@@ -210,6 +211,7 @@ fn inspect(paths: Vec<String>) -> Vec<ShredItem> {
 
 #[tauri::command]
 pub fn shred_start(app: AppHandle, req: StartRequest) -> Result<(), String> {
+    crate::license::gate()?;
     let state = app.state::<ShredState>();
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有粉碎任务在运行", "A shred job is already running"));

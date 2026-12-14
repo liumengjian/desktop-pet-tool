@@ -475,6 +475,7 @@ fn run_job(
 /// 选择来源文件夹（支持一次选多个）
 #[tauri::command]
 pub async fn ex_pick_folders(app: AppHandle) -> Result<Vec<String>, String> {
+    crate::license::gate()?;
     #[cfg(target_os = "windows")]
     {
         let _ = app;
@@ -615,6 +616,7 @@ pub async fn ex_start(
     state: State<'_, ExtractState>,
     job: ExtractJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr(
             "已有提取任务在进行中",
@@ -689,6 +691,7 @@ pub fn ex_cancel(state: State<'_, ExtractState>) {
 
 #[tauri::command]
 pub async fn ex_open_result(app: AppHandle, zip: Option<String>) -> Result<(), String> {
+    crate::license::gate()?;
     tauri::async_runtime::spawn_blocking(move || {
         let dir = crate::docs::resolve_output_dir(&app);
         let picked: Vec<String> = zip

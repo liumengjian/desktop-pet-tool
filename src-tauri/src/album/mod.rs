@@ -128,6 +128,7 @@ fn inspect_paths(paths: Vec<String>) -> Vec<PickItem> {
 
 #[tauri::command]
 pub async fn album_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         app.dialog()
@@ -163,6 +164,7 @@ pub async fn album_open_outdir(
     app: AppHandle,
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }
@@ -173,6 +175,7 @@ pub async fn album_start(
     state: State<'_, AlbumState>,
     job: AlbumJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有排版任务在进行中", "A layout task is already running"));
     }

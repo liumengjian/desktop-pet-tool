@@ -48,9 +48,25 @@ if (Test-Path -LiteralPath (Join-Path $source 'System64')) {
     Get-ChildItem -LiteralPath (Join-Path $source 'System64') -File -Filter '*.dll' |
         Copy-Item -Destination (Join-Path $source 'program') -Force
 }
+# The MSI administrative image leaves an unreplaced <installmode> placeholder in
+# bootstrap.ini; LibreOffice reads it as a corrupt configuration and pops a
+# "bootstrap.ini is damaged" dialog on every headless launch. Rewrite it to the
+# portable install mode so the standalone engine starts without system install.
+$bootstrapIni = Join-Path $source 'program/bootstrap.ini'
+if (Test-Path -LiteralPath $bootstrapIni) {
+    $iniText = [IO.File]::ReadAllText($bootstrapIni)
+    if ($iniText -match '<installmode>') {
+        $iniText = $iniText.Replace('<installmode>', 'portable')
+        [IO.File]::WriteAllText($bootstrapIni, $iniText, [Text.UTF8Encoding]::new($false))
+        Write-Output "Patched bootstrap.ini InstallMode=portable"
+    }
+} else {
+    throw "Runtime incomplete: program/bootstrap.ini"
+}
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $Out = (Resolve-Path -LiteralPath $Out).Path
 $archive = Join-Path $Out $zipName
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 # Stream each file into ZIP; never buffer the entire engine in memory.
 $buildingArchive = $archive + ".building-$PID"

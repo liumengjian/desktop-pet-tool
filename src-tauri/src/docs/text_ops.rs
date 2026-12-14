@@ -182,10 +182,39 @@ fn split_tables(xml: &str) -> (String, Vec<&str>) {
     let mut pos = 0usize;
     while let Some(i) = xml[pos..].find("<w:tbl") {
         let start = pos + i;
-        let close = match xml[start..].find("</w:tbl>") {
-            Some(j) => start + j + "</w:tbl>".len(),
-            None => break,
-        };
+        // `<w:tblPr` / `<w:tblGrid` 不是表格开始，跳过
+        let rest = &xml[start..];
+        let next = rest.as_bytes().get(6).copied().unwrap_or(b'>');
+        if next != b'>' && !next.is_ascii_whitespace() {
+            pos = start + 6;
+            continue;
+        }
+        // 表格可以嵌套（WPS 分房表常在单元格里再放一张小表），
+        // 只取最外层：按出现顺序配对 </w:tbl>，深度回到 0 才算结束。
+        let mut depth = 0usize;
+        let mut cursor = start + 6;
+        let mut close = None;
+        while let Some(j) = xml[cursor..].find('<') {
+            let at = cursor + j;
+            let rest = &xml[at..];
+            if rest.starts_with("</w:tbl>") {
+                if depth == 0 {
+                    close = Some(at + "</w:tbl>".len());
+                    break;
+                }
+                depth -= 1;
+                cursor = at + "</w:tbl>".len();
+            } else if rest.starts_with("<w:tbl") {
+                let n = rest.as_bytes().get(6).copied().unwrap_or(b'>');
+                if n == b'>' || n.is_ascii_whitespace() {
+                    depth += 1;
+                }
+                cursor = at + 6;
+            } else {
+                cursor = at + 1;
+            }
+        }
+        let Some(close) = close else { break };
         out.push_str(&xml[pos..start]);
         out.push_str(&format!(
             "<w:p><w:r><w:t>@@TABLE:{}@@</w:t></w:r></w:p>",
@@ -198,11 +227,58 @@ fn split_tables(xml: &str) -> (String, Vec<&str>) {
     (out, tables)
 }
 
+/// 取某元素自己的直接子块（`<w:tr>` / `<w:tc>`）。同名标签可以嵌套
+/// （单元格里再放一张表就有了内层 tr/tc），必须按深度配对，内层的不能当外层。
+fn child_blocks<'a>(xml: &'a str, open: &str, close: &str) -> Vec<&'a str> {
+    let mut out: Vec<&str> = Vec::new();
+    let mut pos = 0usize;
+    while let Some(i) = xml[pos..].find(open) {
+        let start = pos + i;
+        let after = xml.as_bytes().get(start + open.len()).copied().unwrap_or(b'>');
+        // `<w:tcPr` / `<w:trPr` 这类同前缀标签不是单元格 / 行开始
+        if after != b'>' && after != b'/' && !after.is_ascii_whitespace() {
+            pos = start + open.len();
+            continue;
+        }
+        let mut depth = 1usize;
+        let mut cursor = start + open.len();
+        let mut end = None;
+        while let Some(j) = xml[cursor..].find('<') {
+            let at = cursor + j;
+            let rest = &xml[at..];
+            if rest.starts_with(close) {
+                depth -= 1;
+                if depth == 0 {
+                    end = Some(at + close.len());
+                    break;
+                }
+                cursor = at + close.len();
+            } else if rest.starts_with(open) {
+                let b = rest.as_bytes().get(open.len()).copied().unwrap_or(b'>');
+                if b == b'>' || b.is_ascii_whitespace() {
+                    depth += 1;
+                }
+                cursor = at + open.len();
+            } else {
+                cursor = at + 1;
+            }
+        }
+        match end {
+            Some(e) => {
+                out.push(&xml[start..e]);
+                pos = e;
+            }
+            None => break,
+        }
+    }
+    out
+}
+
 fn table_rows(tbl: &str) -> Vec<Vec<String>> {
-    blocks(tbl, "<w:tr", "</w:tr>")
+    child_blocks(tbl, "<w:tr", "</w:tr>")
         .into_iter()
         .map(|row| {
-            blocks(row, "<w:tc", "</w:tc>")
+            child_blocks(row, "<w:tc", "</w:tc>")
                 .into_iter()
                 .map(|cell| runs_text(cell).replace(['\n', '\r'], " ").trim().to_string())
                 .collect::<Vec<_>>()
@@ -219,10 +295,10 @@ pub(crate) fn docx_table_cells(xml: &str) -> Vec<Vec<Vec<String>>> {
     tables
         .into_iter()
         .map(|tbl| {
-            blocks(tbl, "<w:tr", "</w:tr>")
+            child_blocks(tbl, "<w:tr", "</w:tr>")
                 .into_iter()
                 .map(|row| {
-                    blocks(row, "<w:tc", "</w:tc>")
+                    child_blocks(row, "<w:tc", "</w:tc>")
                         .into_iter()
                         .map(|cell| {
                             cell.split("</w:p>")

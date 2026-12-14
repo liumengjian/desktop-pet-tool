@@ -5,9 +5,9 @@
 // 2. 这台机器上 tauri 的测试进程起不来（0xc0000139），把纯逻辑放在这里就能用
 //    rustc 直接编一个 harness 指到本文件，拿真实分房表跑回归。
 
-/// 证件以台胞证为准：类型写「台胞证」，号码取 8 位台胞证号（护照列 9 位不取）。
-/// 要改回「护照」或换成别的口径，改这一处即可。
+/// 证件列优先取台胞证；分房表里只有护照号（9 位）时按护照出，不把 9 位裁成 8 位。
 pub(crate) const DOC_TYPE: &str = "台胞证";
+pub(crate) const DOC_TYPE_PASSPORT: &str = "护照";
 
 /// 输出表头
 pub(crate) const HEADER: &[&str] = &[
@@ -28,6 +28,8 @@ pub(crate) struct Guest {
     pub name: String,
     pub gender: String,
     pub birth: String,
+    /// 证件类型：台胞证 / 护照（按表里实际能给到的号码定）
+    pub doc_type: String,
     pub doc_no: String,
     pub remark: String,
 }
@@ -129,6 +131,61 @@ fn name_and_gender(cell: &str) -> (String, String) {
     (String::new(), String::new())
 }
 
+/// 格子里有没有成段的拉丁字母（英文人名 / MR. 这类），用来认出「中英同格」的姓名格。
+fn has_latin_word(cell: &str) -> bool {
+    cell.split(|c: char| !c.is_ascii_alphabetic())
+        .any(|w| w.len() >= 3)
+}
+
+/// 从一格文本里抽中文姓名。
+///
+/// 各社的姓名格写法差别很大：
+///   `MS. PU/HUI CHU` ⏎ `卜 惠珠　女`
+///   `胡 尹力(領隊)` ⏎ `MS. HU/YIN LEE`
+///   `MR. HUANG/CHIH CHING 黃 志清`
+///   `鄭惠霞` ⏎ `CHENG/HUI HSIA`
+/// 所以按「中文块」取：去掉括号里的标记（領隊 / 蛋奶素），丢掉单独的性别字，
+/// 其余连续汉字按原空格拼起来，2–5 个汉字才当姓名。
+fn chinese_name_in(cell: &str) -> Option<String> {
+    for line in cell.lines() {
+        let mut runs: Vec<String> = Vec::new();
+        let mut cur = String::new();
+        let mut depth = 0usize;
+        for ch in line.chars() {
+            match ch {
+                '(' | '（' => {
+                    depth += 1;
+                    if !cur.is_empty() {
+                        runs.push(std::mem::take(&mut cur));
+                    }
+                }
+                ')' | '）' => depth = depth.saturating_sub(1),
+                _ if depth > 0 => {}
+                c if is_cjk(c) => cur.push(c),
+                _ => {
+                    if !cur.is_empty() {
+                        runs.push(std::mem::take(&mut cur));
+                    }
+                }
+            }
+        }
+        if !cur.is_empty() {
+            runs.push(cur);
+        }
+        // 「卜 惠珠　女」里的女是性别，不是名字的一部分；「陳英男」这种整段的名字不受影响
+        let name = runs
+            .into_iter()
+            .filter(|r| r != "男" && r != "女")
+            .collect::<Vec<String>>()
+            .join(" ");
+        let n = name.chars().filter(|c| is_cjk(*c)).count();
+        if (2..=5).contains(&n) {
+            return Some(name);
+        }
+    }
+    None
+}
+
 /// 一格内某行开头的连续数字（台胞证号 / 护照号都靠它）
 fn leading_digits(line: &str) -> String {
     line.trim()
@@ -137,28 +194,56 @@ fn leading_digits(line: &str) -> String {
         .collect()
 }
 
-/// 台胞证号：优先取 8 位那一段（分房表里 8 位是台胞证，9 位是护照，10 位是加了检查位的写法）；
-/// 没有 8 位时取第一个 ≥6 位的数字并截前 8 位（有的社把号码和有效期挤成一行）。
-fn permit_of_row(row: &[String]) -> (String, usize) {
-    let mut weak: Option<(String, usize)> = None;
+/// 证件号：优先 8 位台胞证，退而取 9 位护照（有的社的分房表没有台胞证列）。
+///
+/// 一格里的行首数字长度就是判断依据：
+///   8 位           台胞证号
+///   9 位           护照号
+///   10 位          台胞证号 + 2 位签注码
+///   12 / 13 位     号码与效期年份连写（12=台胞证+年、13=护照+年）
+/// 返回 (号码, 证件类型, 所在列)。
+fn permit_of_row(row: &[String]) -> (String, &'static str, usize) {
+    let mut taibao: Option<(String, usize)> = None;
+    let mut passport: Option<(String, usize)> = None;
     for (i, cell) in row.iter().enumerate() {
         for line in cell.lines() {
             let digits = leading_digits(line);
             let n = digits.chars().count();
-            if n == 8 {
-                return (digits, i);
+            if n == 9 || n == 13 {
+                if passport.is_none() {
+                    passport = Some((digits.chars().take(9).collect(), i));
+                }
+                continue;
             }
-            if weak.is_none() && n >= 6 {
-                weak = Some((digits.chars().take(8).collect(), i));
+            if taibao.is_none() && n >= 6 {
+                taibao = Some((digits.chars().take(8).collect(), i));
             }
         }
     }
-    weak.unwrap_or_default()
+    if let Some((no, at)) = taibao {
+        return (no, DOC_TYPE, at);
+    }
+    match passport {
+        Some((no, at)) => (no, DOC_TYPE_PASSPORT, at),
+        None => (String::new(), DOC_TYPE, 0),
+    }
 }
 
-/// 出生日期：行内第一个「年份像生日」的日期（1920–2022）。
-/// 出发日、护照/台胞证有效期都在 2023 年以后，挤在一起也不会认错。
+/// 出生日期：优先「同一格里还有台湾身份证字号」的那一格——生日和证号本来就是同一列；
+/// 没有证号的模板才退回「行内第一个 1920–2022 年的日期」。
+/// 护照/台胞证的签发日、有效期都在 2018 年以后，挤在一行里也不会认错。
 fn birth_of_row(row: &[String]) -> Option<(usize, String)> {
+    for (i, cell) in row.iter().enumerate() {
+        if tw_id_gender(cell).is_some() {
+            for (_, _, iso) in dates_in(cell) {
+                if let Some((y, _, _)) = iso_to_ymd(&iso) {
+                    if (1920..=2022).contains(&y) {
+                        return Some((i, iso));
+                    }
+                }
+            }
+        }
+    }
     for (i, cell) in row.iter().enumerate() {
         for (_, _, iso) in dates_in(cell) {
             if let Some((y, _, _)) = iso_to_ymd(&iso) {
@@ -171,13 +256,26 @@ fn birth_of_row(row: &[String]) -> Option<(usize, String)> {
     None
 }
 
-/// 姓名：先找「整格就是一个中文姓名」的格子（各社常见的独立姓名列）；
-/// 找不到再回老模板——一格多行「英文名 ⏎ 中文姓名　性别 ⏎ 身份证字号 生日」，从生日那一格里取。
+/// 姓名：先找带 MR./MS. 的格子（中英文挤在一格最常见）；再找「中文 + 英文人名」同格
+/// 但没称谓的（PDF 导出的名单）；最后才是「整格就是 2–5 个汉字」的独立姓名列。
+/// 生日列及之前的格才算姓名候选，备注列里「兩小床」「早齋」这类词不会被当成名字。
 fn name_of_row(row: &[String], birth_at: usize) -> String {
     for cell in row {
-        if cell.contains('\n') {
-            continue;
+        let up = cell.to_ascii_uppercase();
+        if up.contains("MR.") || up.contains("MS.") || up.contains("MRS.") {
+            if let Some(name) = chinese_name_in(cell) {
+                return name;
+            }
         }
+    }
+    for cell in row {
+        if has_latin_word(cell) {
+            if let Some(name) = chinese_name_in(cell) {
+                return name;
+            }
+        }
+    }
+    for cell in row.iter().take(birth_at + 1) {
         let flat: String = cell.chars().filter(|c| !c.is_whitespace()).collect();
         let n = flat.chars().count();
         // 2–5 个汉字就是姓名；单字（男/女）在长度这一步就被排除了。
@@ -212,6 +310,29 @@ fn gender_of_row(row: &[String]) -> String {
         }
     }
     String::new()
+}
+
+/// 性别从台湾身份证字号兜底：字母 + 1/2 + 8 位数字，第二位 1=男、2=女。
+/// PDF 导出的名单常常没有性别列、也没有 MR./MS.，但身份证字号都在。
+fn tw_id_gender(cell: &str) -> Option<String> {
+    let b = cell.as_bytes();
+    let mut i = 0usize;
+    while i + 10 <= b.len() {
+        if b[i].is_ascii_uppercase()
+            && (b[i + 1] == b'1' || b[i + 1] == b'2')
+            && b[i + 2..i + 10].iter().all(|c| c.is_ascii_digit())
+        {
+            let tail_ok = match b.get(i + 10) {
+                Some(c) => !c.is_ascii_alphanumeric(),
+                None => true,
+            };
+            if tail_ok {
+                return Some(if b[i + 1] == b'1' { "男" } else { "女" }.to_string());
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 /// 剥掉台湾身份证字号（1 大写字母 + 1/2 + 8 位数字，如 S121878880）
@@ -279,7 +400,9 @@ fn departure_of(tables: &[Vec<Vec<String>>]) -> Option<DepDate> {
     for table in tables {
         for row in table {
             for cell in row {
-                for kw in ["期間", "期间", "間", "间", "出發", "出发", "去程"] {
+                for kw in [
+                    "期間", "期间", "間", "间", "PERIOD", "Period", "出發", "出发", "去程",
+                ] {
                     if let Some(at) = cell.find(kw) {
                         if let Some((_, _, iso)) = dates_in(&cell[at..]).into_iter().next() {
                             return iso_to_ymd(&iso);
@@ -303,6 +426,48 @@ fn departure_of(tables: &[Vec<Vec<String>>]) -> Option<DepDate> {
                     if let Some((_, _, iso)) = dates_in(cell).into_iter().next() {
                         return iso_to_ymd(&iso);
                     }
+                }
+            }
+        }
+    }
+    tour_date_of(tables)
+}
+
+/// 团号里的出发日：`261116CKG08DNX` → 26/11/16，`CKG08CA261213HA` → 26/12/13，
+/// `CCT10261031A` → 26/10/31。整段里找第一组能当 YYMMDD 的 6 位数字。
+/// 只有在表头和航班表都取不到日期时才用，避免把别的 6 位数认成日期。
+fn tour_date_of(tables: &[Vec<Vec<String>>]) -> Option<DepDate> {
+    for table in tables {
+        for row in table {
+            for cell in row {
+                let up = cell.to_ascii_uppercase();
+                if !(up.contains("團號")
+                    || up.contains("团号")
+                    || up.contains("TOUR:")
+                    || up.contains("TOUR：")
+                    || up.contains("TOUR "))
+                {
+                    continue;
+                }
+                let bytes = cell.as_bytes();
+                let mut i = 0usize;
+                while i + 6 <= bytes.len() {
+                    if bytes[i].is_ascii_digit() {
+                        let seg = &bytes[i..i + 6];
+                        if seg.iter().all(|c| c.is_ascii_digit()) {
+                            let yy: i32 = std::str::from_utf8(&seg[0..2]).ok()?.parse().ok()?;
+                            let m: i32 = std::str::from_utf8(&seg[2..4]).ok()?.parse().ok()?;
+                            let d: i32 = std::str::from_utf8(&seg[4..6]).ok()?.parse().ok()?;
+                            let y = 2000 + yy;
+                            if (2000..=2099).contains(&y)
+                                && (1..=12).contains(&m)
+                                && (1..=31).contains(&d)
+                            {
+                                return Some((y, m, d as u32));
+                            }
+                        }
+                    }
+                    i += 1;
                 }
             }
         }
@@ -343,18 +508,34 @@ pub(crate) fn age_text(birth: &str, at: DepDate) -> String {
 /// 认文件头比看扩展名靠谱。
 pub(crate) fn looks_html(head: &[u8]) -> bool {
     let text = String::from_utf8_lossy(head).to_ascii_lowercase();
-    text.contains("<html") || text.contains("<!doctype") || text.contains("<table")
+    if text.contains("<html") || text.contains("<!doctype") || text.contains("<table") {
+        return true;
+    }
+    // UTF-16 BOM（Word「另存为 Web 頁面」或订位系统直接导出的伪 .doc 常见）：
+    // ASCII 标签在 UTF-16LE 里是「字符 + 00」，按纯 UTF-8 丢标签后再判会漏判，
+    // 从而落到 OLE 解析并报 "Invalid CFB file"。
+    if head.starts_with(b"\xff\xfe") || head.starts_with(b"\xfe\xff") {
+        return true;
+    }
+    false
 }
 
+#[allow(dead_code)]
 fn close_cell(row: &mut Vec<String>, cell: &mut Option<String>) {
     if let Some(c) = cell.take() {
         row.push(c);
     }
 }
 
-fn close_row(table: &mut Vec<Vec<String>>, row: &mut Vec<String>) {
+fn close_row<T>(table: &mut Vec<Vec<T>>, row: &mut Vec<T>) {
     if !row.is_empty() {
         table.push(std::mem::take(row));
+    }
+}
+
+fn close_cell_html(row: &mut Vec<HtmlCell>, cell: &mut Option<(String, usize, usize)>) {
+    if let Some((text, rs, cs)) = cell.take() {
+        row.push(HtmlCell { text, rs, cs });
     }
 }
 
@@ -399,14 +580,81 @@ fn decode_entities(s: &str) -> String {
     out
 }
 
+/// 解析标签属性里的整数（rowspan / colspan），缺省为 1。
+fn attr_int(tag: &str, key: &str) -> usize {
+    let lower = tag.to_ascii_lowercase();
+    let Some(at) = lower.find(key) else { return 1 };
+    let rest = &lower[at + key.len()..];
+    let rest = rest.trim_start_matches(|c: char| c == '=' || c.is_whitespace());
+    let rest = rest.trim_start_matches(|c: char| c == '"' || c == '\'');
+    rest.chars()
+        .take_while(|c| c.is_ascii_digit())
+        .collect::<String>()
+        .parse::<usize>()
+        .unwrap_or(1)
+}
+
+/// 把一行的原始格按 rowspan / colspan 铺成完整网格，向下延续的合并格从左列占位。
+fn expand_row(row: &[HtmlCell], occupied: &mut Vec<(usize, usize, String)>) -> Vec<String> {
+    let mut grid: Vec<String> = Vec::new();
+    let mut col = 0usize;
+    let mut src = 0usize;
+    while src < row.len() {
+        // 跳过被上一行 rowspan 占住的列，补上空格
+        while occupied.iter().any(|(c, _, _)| *c == col) {
+            let Some(idx) = occupied.iter().position(|(c, _, _)| *c == col) else { break };
+            let (_, _, v) = occupied[idx].clone();
+            grid.push(v);
+            occupied[idx].1 -= 1;
+            if occupied[idx].1 == 0 {
+                occupied.remove(idx);
+            }
+            col += 1;
+        }
+        let HtmlCell { text, rs, cs } = row[src].clone();
+        src += 1;
+        for k in 0..cs {
+            if k == 0 {
+                grid.push(text.clone());
+            } else {
+                grid.push(String::new());
+            }
+            if rs > 1 {
+                occupied.push((col + k, rs - 1, text.clone()));
+            }
+        }
+        col += cs;
+    }
+    // 行尾剩余的 rowspan 占位
+    let mut c = col;
+    while let Some(idx) = occupied.iter().position(|(x, _, _)| *x == c) {
+        let (_, _, v) = occupied[idx].clone();
+        grid.push(v);
+        occupied[idx].1 -= 1;
+        if occupied[idx].1 == 0 {
+            occupied.remove(idx);
+        }
+        c += 1;
+    }
+    grid
+}
+
+#[derive(Clone)]
+struct HtmlCell {
+    text: String,
+    rs: usize,
+    cs: usize,
+}
+
 /// HTML 伪装的 .doc（另存为「Web 頁面」的分房表）→ 表格。
-/// 只认 table / tr / td / th / br，其它标签跳过；单元格里的 <br> 当换行。
+/// 只认 table / tr / td / th / br，其它标签跳过；单元格里的 <br> 当换行；
+/// rowspan / colspan 合并格会向下、向右补全，避免缺列导致整行错位。
 pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
     let bytes = html.as_bytes();
-    let mut tables: Vec<Vec<Vec<String>>> = Vec::new();
-    let mut table: Vec<Vec<String>> = Vec::new();
-    let mut row: Vec<String> = Vec::new();
-    let mut cell: Option<String> = None;
+    let mut tables: Vec<Vec<Vec<HtmlCell>>> = Vec::new();
+    let mut table: Vec<Vec<HtmlCell>> = Vec::new();
+    let mut row: Vec<HtmlCell> = Vec::new();
+    let mut cell: Option<(String, usize, usize)> = None;
     let mut i = 0usize;
     while i < bytes.len() {
         if bytes[i] == b'<' {
@@ -423,7 +671,7 @@ pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
             match name.as_str() {
                 "table" => {
                     if closing {
-                        close_cell(&mut row, &mut cell);
+                        close_cell_html(&mut row, &mut cell);
                         close_row(&mut table, &mut row);
                         if !table.is_empty() {
                             tables.push(std::mem::take(&mut table));
@@ -431,18 +679,20 @@ pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
                     }
                 }
                 "tr" => {
-                    close_cell(&mut row, &mut cell);
+                    close_cell_html(&mut row, &mut cell);
                     close_row(&mut table, &mut row);
                 }
                 "td" | "th" => {
-                    close_cell(&mut row, &mut cell);
+                    close_cell_html(&mut row, &mut cell);
                     if !closing {
-                        cell = Some(String::new());
+                        let rs = attr_int(tag, "rowspan");
+                        let cs = attr_int(tag, "colspan");
+                        cell = Some((String::new(), rs, cs));
                     }
                 }
                 "br" | "p" | "div" => {
                     if let Some(c) = cell.as_mut() {
-                        c.push('\n');
+                        c.0.push('\n');
                     }
                 }
                 _ => {}
@@ -450,12 +700,12 @@ pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
         } else {
             let next = html[i..].find('<').map(|k| i + k).unwrap_or(html.len());
             if let Some(c) = cell.as_mut() {
-                c.push_str(&html[i..next]);
+                c.0.push_str(&html[i..next]);
             }
             i = next;
         }
     }
-    close_cell(&mut row, &mut cell);
+    close_cell_html(&mut row, &mut cell);
     close_row(&mut table, &mut row);
     if !table.is_empty() {
         tables.push(table);
@@ -463,22 +713,25 @@ pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
 
     let mut out: Vec<Vec<Vec<String>>> = Vec::new();
     for table in tables {
-        let rows: Vec<Vec<String>> = table
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|c| {
-                        decode_entities(&c)
-                            .lines()
-                            .map(|l| l.trim().to_string())
-                            .filter(|l| !l.is_empty())
-                            .collect::<Vec<String>>()
-                            .join("\n")
-                    })
-                    .collect::<Vec<String>>()
-            })
-            .filter(|row: &Vec<String>| row.iter().any(|c| !c.is_empty()))
-            .collect();
+        let mut occupied: Vec<(usize, usize, String)> = Vec::new();
+        let mut rows: Vec<Vec<String>> = Vec::new();
+        for raw in table {
+            let grid = expand_row(&raw, &mut occupied);
+            let cells: Vec<String> = grid
+                .into_iter()
+                .map(|c| {
+                    decode_entities(&c)
+                        .lines()
+                        .map(|l| l.trim().to_string())
+                        .filter(|l| !l.is_empty())
+                        .collect::<Vec<String>>()
+                        .join("\n")
+                })
+                .collect();
+            if cells.iter().any(|c| !c.is_empty()) {
+                rows.push(cells);
+            }
+        }
         if !rows.is_empty() {
             out.push(rows);
         }
@@ -581,11 +834,16 @@ pub(crate) fn collect_guests(tables: &[Vec<Vec<String>>]) -> (Vec<Guest>, Option
             if name.is_empty() {
                 continue;
             }
-            let (doc_no, permit_at) = permit_of_row(row);
+            let (doc_no, doc_type, permit_at) = permit_of_row(row);
+            let mut gender = gender_of_row(row);
+            if gender.is_empty() {
+                gender = row.iter().find_map(|c| tw_id_gender(c)).unwrap_or_default();
+            }
             guests.push(Guest {
                 name,
-                gender: gender_of_row(row),
+                gender,
                 birth,
+                doc_type: doc_type.to_string(),
                 doc_no,
                 remark: remark_of_row(row, permit_at),
             });
@@ -602,7 +860,11 @@ pub(crate) fn build_table(guests: &[Guest], at: DepDate) -> Vec<Vec<String>> {
             g.name.clone(),
             g.gender.clone(),
             g.birth.clone(),
-            DOC_TYPE.to_string(),
+            if g.doc_type.is_empty() {
+                DOC_TYPE.to_string()
+            } else {
+                g.doc_type.clone()
+            },
             g.doc_no.clone(),
             age_text(&g.birth, at),
             g.remark.clone(),
@@ -626,6 +888,46 @@ mod tests {
     }
 
     #[test]
+    fn utf16_bom_is_html() {
+        // UTF-16 LE 编码的 `<html`：FF FE 3C 00 68 00 74 00 6D 00 6C 00
+        let le: Vec<u8> = [0xFF, 0xFE]
+            .iter()
+            .copied()
+            .chain("<html".encode_utf16().flat_map(|u| u.to_le_bytes()))
+            .collect();
+        assert!(looks_html(&le));
+        // UTF-16 BE BOM 同样按网页认
+        let be: Vec<u8> = [0xFE, 0xFF]
+            .iter()
+            .copied()
+            .chain("<table".encode_utf16().flat_map(|u| u.to_be_bytes()))
+            .collect();
+        assert!(looks_html(&be));
+    }
+
+    #[test]
+    fn html_rowspan_fills_missing_cell() {
+        // 第一人格房号 rowspan=2；第二人少一个 td，补全后生日列不能被护照列挤掉。
+        let html = concat!(
+            "<table>",
+            "<tr><td rowspan=2>01</td><td>001</td><td>MR. A 黃 一</td><td>369493521</td>",
+            "<td>2025/09/22 2035/09/22</td><td>1981/04/11 H122680706</td><td></td></tr>",
+            "<tr><td>002</td><td>MS. B 羅 二</td><td>369493517</td>",
+            "<td>2025/09/22 2035/09/22</td><td>1982/09/10 J222072396</td><td></td></tr>",
+            "</table>"
+        );
+        let tables = tables_from_html(html);
+        let rows = &tables[0];
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].len(), 7);
+        assert_eq!(rows[1].len(), 7, "第二人应补齐到 7 列");
+        assert_eq!(rows[1][0], "01", "房号格由 rowspan 向下延续");
+        assert!(rows[1][5].contains("1982/09/10"), "生日应落在第 6 列，未被护照挤位");
+        let (guests, _) = collect_guests(&tables);
+        assert_eq!(guests.len(), 2, "两行都应认出客人");
+    }
+
+    #[test]
     fn splits_name_and_gender() {
         let cell = "MS. \u{a0}PU/HUI CHU\n卜 惠珠\u{a0}\u{a0}女\u{a0}\u{a0}\nK220949519\u{a0}1967/08/29";
         let (name, gender) = name_and_gender(cell);
@@ -640,9 +942,62 @@ mod tests {
         let cell = "367106945\n2034/11/14".to_string();
         let permit = "08053830\n2031/07/26".to_string();
         // 9 位是护照，8 位才是台胞证
-        let (no, at) = permit_of_row(&[cell, permit]);
+        let (no, kind, at) = permit_of_row(&[cell, permit]);
         assert_eq!(no, "08053830");
+        assert_eq!(kind, DOC_TYPE);
         assert_eq!(at, 1);
+    }
+
+    /// 只有护照列的分房表（1213 型）：9 位按护照出，不能截成 8 位当台胞证
+    #[test]
+    fn passport_only_row_stays_nine_digits() {
+        let row = vec![
+            "01".to_string(),
+            "001".to_string(),
+            "MR. HUANG/CHIH CHING 黃 志清".to_string(),
+            "369493521".to_string(),
+            "2025/09/22 2035/09/22".to_string(),
+            "1981/04/11 H122680706".to_string(),
+        ];
+        let (no, kind, _) = permit_of_row(&row);
+        assert_eq!(no, "369493521");
+        assert_eq!(kind, DOC_TYPE_PASSPORT);
+        assert_eq!(birth_of_row(&row).unwrap().1, "1981-04-11");
+        assert_eq!(name_of_row(&row, 5), "黃 志清");
+    }
+
+    /// 姓名与英文名挤在同一格（CCT / 1213 型），括号里的「領隊」不能进姓名
+    #[test]
+    fn name_from_merged_cell() {
+        let row = vec![
+            "".to_string(),
+            "TL".to_string(),
+            "001".to_string(),
+            "胡 尹力(領隊)\nMS. HU/YIN LEE".to_string(),
+            "F2228738091974/06/17(52)".to_string(),
+            "027971122029/04/14".to_string(),
+        ];
+        assert_eq!(name_of_row(&row, 4), "胡 尹力");
+        assert_eq!(gender_of_row(&row), "女");
+        let (no, kind, _) = permit_of_row(&row);
+        assert_eq!((no.as_str(), kind), ("02797112", DOC_TYPE));
+        assert_eq!(birth_of_row(&row).unwrap().1, "1974-06-17");
+    }
+
+    /// PDF 导出的名单没有性别列、也没有 MR./MS.，从身份证字号第二位判性别
+    #[test]
+    fn gender_from_id_when_no_column() {
+        let row = vec![
+            "01".to_string(),
+            "鄭惠霞".to_string(),
+            "1979.10.26 S222786061".to_string(),
+            "06766931 02 2029.11.12".to_string(),
+        ];
+        assert_eq!(gender_of_row(&row), "");
+        assert_eq!(row.iter().find_map(|c| tw_id_gender(c)).unwrap(), "女");
+        assert_eq!(name_of_row(&row, 2), "鄭惠霞");
+        assert_eq!(birth_of_row(&row).unwrap().1, "1979-10-26");
+        assert_eq!(permit_of_row(&row).0, "06766931");
     }
 
     #[test]
@@ -650,6 +1005,24 @@ mod tests {
         // 有的社把号码和日期挤成一行，还有写成 10 位的
         assert_eq!(permit_of_row(&["067164992024/03/152029/03/14".to_string()]).0, "06716499");
         assert_eq!(permit_of_row(&["0335786802\n2030.07.03".to_string()]).0, "03357868");
+    }
+
+    /// 出发日的三种来源：抬头 PERIOD、航班表、团号里的 YYMMDD
+    #[test]
+    fn departure_from_period_flights_and_tour_code() {
+        let period = vec![vec![vec![
+            "PAX:18 + 0 PERIOD:2026/12/13 ～ 2026/12/20 TYPE: 標準".to_string(),
+        ]]];
+        assert_eq!(departure_of(&period), Some((2026, 12, 13)));
+
+        let tour = vec![vec![vec![
+            "團號：CCT10261031A".to_string(),
+            "10/31  CX495  TPE/HKG  1320/1525".to_string(),
+        ]]];
+        assert_eq!(departure_of(&tour), Some((2026, 10, 31)), "CCT10261031A → 2026/10/31");
+
+        let pdf = vec![vec![vec!["團號: 261116CKG08DNX".to_string()]]];
+        assert_eq!(departure_of(&pdf), Some((2026, 11, 16)));
     }
 
     #[test]

@@ -69,30 +69,62 @@
     padding-bottom: 9px; margin-bottom: 7px;
     border-bottom: 1px solid var(--line);
     cursor: grab;
+    transition: padding-bottom 0.26s ease, margin-bottom 0.26s ease, border-bottom-color 0.26s ease;
   }
+  /* 收起态：连分隔线和下面那段留白一起收掉，只剩 header 一行 */
+  body.collapsed .head {
+    padding-bottom: 0; margin-bottom: 0; border-bottom-color: transparent;
+  }
+  body.collapsed .glass { padding-bottom: 11px; }
   .head:active { cursor: grabbing; }
   .head .dot {
     width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
   }
+  /* 左侧折叠按钮：圆角折线，展开朝下、收起朝右 */
+  .fold {
+    flex: none; width: 18px; height: 18px; padding: 0; border: none; background: transparent;
+    border-radius: 6px; color: var(--ink-3); cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    transition: background 0.15s ease, color 0.15s ease;
+  }
+  .fold:hover { background: var(--hover); color: var(--ink); }
+  .fold .chev {
+    width: 11px; height: 11px; display: block;
+    transition: transform 0.22s cubic-bezier(0.3, 0.8, 0.4, 1);
+  }
+  body.collapsed .fold .chev { transform: rotate(-90deg); }
   .head .name { font-size: 12.5px; font-weight: 600; letter-spacing: 0.2px; flex: none; }
   .head .date {
     font-size: 11px; color: var(--ink-3); margin-left: 2px; min-width: 0; flex: 1;
     overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   }
   .head .stat { margin-left: auto; font-size: 11px; color: var(--ink-3); flex: none; }
-  .hide {
+  .hide, .add {
     flex: none; width: 18px; height: 18px; border: none; background: transparent;
     border-radius: 5px; color: var(--ink-3); font-size: 13px; line-height: 1; cursor: pointer;
     display: flex; align-items: center; justify-content: center;
   }
-  .hide:hover { background: var(--hover); color: var(--ink); }
+  .add { font-size: 15px; margin-left: 2px; }
+  .hide:hover, .add:hover { background: var(--hover); color: var(--ink); }
 
   .items { display: flex; flex-direction: column; gap: 1px; max-height: 440px; overflow-y: auto; }
+  .items { transition: max-height 0.26s ease; }
+  body.collapsed .items { overflow: hidden; }
+  /* 展开/收起过程中内容高度小于真实高度，不能让浏览器把滚动条画出来 */
+  body.folding .items { overflow: hidden; }
   .items::-webkit-scrollbar { width: 5px; }
   .items::-webkit-scrollbar-thumb { background: var(--ink-3); opacity: 0.5; border-radius: 3px; }
 
   .item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-radius: 7px; }
   .item:hover { background: var(--hover); }
+  .item .del {
+    flex: none; width: 17px; height: 17px; margin-top: 1px; border: none; background: transparent;
+    border-radius: 5px; color: var(--ink-3); font-size: 13px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    opacity: 0; transition: opacity 0.12s ease, background 0.12s ease, color 0.12s ease;
+  }
+  .item:hover .del { opacity: 1; }
+  .item .del:hover { background: rgba(217, 83, 79, 0.14); color: #d9534f; }
   .chk {
     flex: none; width: 15px; height: 15px; margin-top: 1px; border-radius: 50%;
     border: 1.5px solid var(--chk-border); background: var(--chk-bg); cursor: pointer;
@@ -109,6 +141,16 @@
   .txt { flex: 1; min-width: 0; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
   .item.done .txt { color: var(--ink-3); text-decoration: line-through; text-decoration-color: currentColor; }
 
+  /* 新增待办：点 + 后在列表末尾插一行空输入框 */
+  .item.editing { background: var(--hover); }
+  .item.editing .chk { border-style: dashed; cursor: default; }
+  .edit-input {
+    flex: 1; min-width: 0; padding: 0; border: none; outline: none; background: transparent;
+    color: var(--ink); font: inherit; line-height: 1.5; user-select: text;
+    text-shadow: inherit; caret-color: var(--ok);
+  }
+  .edit-input::placeholder { color: var(--ink-3); }
+
   .empty { padding: 16px 2px 14px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
   .msg { padding: 14px 2px 12px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
   .hidden { display: none !important; }
@@ -117,10 +159,11 @@
 <body data-tone="light">
   <div class="glass">
     <div class="head" data-tauri-drag-region>
-      <span class="dot" data-tauri-drag-region></span>
+      <button class="fold" id="fold" type="button" title="展开/收起"><svg class="chev" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.6 4.4 6 7.8l3.4-3.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
       <span class="name" id="name" data-tauri-drag-region>今日待办</span>
       <span class="date" id="date" data-tauri-drag-region></span>
       <span class="stat" id="stat" data-tauri-drag-region></span>
+      <button class="add" id="add" title="新增待办">+</button>
       <button class="hide" id="hide" title="隐藏悬浮窗">×</button>
     </div>
     <div class="items" id="items"></div>
@@ -134,8 +177,17 @@
   const appWin = window.__TAURI__.window;
   const T = (key, vars) => window.I18N.t(key, vars);
 
+  // 屏蔽 WebView2 的默认右键菜单（返回/刷新/另存为/更多工具/检查…）。
+  // 这个悬浮窗没有任何需要右键的功能，留着只会成为打开 devtools 的入口。
+  document.addEventListener('contextmenu', (e) => e.preventDefault());
+
   let today = '';
   let items = [];
+  let adding = false;      // 末尾那行空输入框是否展开
+  let addDraft = '';       // 重绘时保留已输入的内容
+  let editingId = 0;       // 正在改的那一条（0 表示没有）
+  let editDraft = '';
+  let collapsed = false;   // 只留 header 的收起态
   let skipEventUntil = 0;
   const $ = (id) => document.getElementById(id);
   const pad = (n) => String(n).padStart(2, '0');
@@ -148,6 +200,11 @@
   function renderHead() {
     $('name').textContent = T('todo.title');
     $('hide').title = T('todo.floatHide');
+    $('add').title = T('todo.floatAdd');
+    if ($('fold')) {
+      $('fold').title = T(collapsed ? 'todo.expand' : 'todo.collapse');
+      $('fold').setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
     if (today) {
       const dt = parse(today);
       $('date').textContent = T('todo.dayLabel', {
@@ -181,7 +238,7 @@
     const done = items.filter((x) => x.done).length;
     $('stat').textContent = total ? `${done}/${total}` : '';
 
-    if (!total) {
+    if (!total && !adding) {
       const empty = document.createElement('div');
       empty.className = 'empty';
       empty.textContent = T('todo.floatEmpty');
@@ -193,6 +250,7 @@
     items.forEach((it) => {
       const row = document.createElement('div');
       row.className = 'item' + (it.done ? ' done' : '');
+      row.title = T('todo.dblEdit');
 
       const chk = document.createElement('button');
       chk.className = 'chk';
@@ -200,14 +258,212 @@
       chk.title = it.done ? T('todo.undo') : T('todo.done');
       chk.addEventListener('click', () => toggle(it));
 
-      const txt = document.createElement('span');
-      txt.className = 'txt';
-      txt.textContent = it.content;
+      if (editingId === it.id) {
+        const inp = document.createElement('input');
+        inp.className = 'edit-input';
+        inp.type = 'text';
+        inp.maxLength = 200;
+        inp.value = editDraft;
+        inp.addEventListener('input', () => {
+          editDraft = inp.value;
+        });
+        inp.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter') {
+            e.preventDefault();
+            commitEdit(it);
+          } else if (e.key === 'Escape') {
+            e.preventDefault();
+            cancelEdit();
+          }
+        });
+        inp.addEventListener('blur', () => {
+          if (editingId === it.id) commitEdit(it);
+        });
+        row.append(chk, inp);
+        editingInput = inp;
+        requestAnimationFrame(() => {
+          inp.focus();
+          try {
+            inp.setSelectionRange(inp.value.length, inp.value.length);
+          } catch (err) {
+            /* 忽略 */
+          }
+        });
+      } else {
+        const txt = document.createElement('span');
+        txt.className = 'txt';
+        txt.textContent = it.content;
+        row.append(chk, txt);
+      }
 
-      row.append(chk, txt);
+      const del = document.createElement('button');
+      del.className = 'del';
+      del.type = 'button';
+      del.textContent = '×';
+      del.title = T('todo.delete');
+      del.addEventListener('click', (e) => {
+        e.stopPropagation();
+        removeItem(it);
+      });
+      row.appendChild(del);
+
+      // 双击整行进入修改（点勾选圈/删除/输入框时不触发）
+      row.addEventListener('dblclick', (e) => {
+        if (e.target.closest('button, input')) return;
+        startEdit(it);
+      });
+
       box.appendChild(row);
     });
+
+    if (adding) appendEditingRow(box);
     fitWindow();
+  }
+
+  // 列表末尾的空输入行：回车保存，Esc 放弃，点别处也保存
+  let editingInput = null;
+  function appendEditingRow(box) {
+    const row = document.createElement('div');
+    row.className = 'item editing';
+
+    const chk = document.createElement('span');
+    chk.className = 'chk';
+
+    const inp = document.createElement('input');
+    inp.className = 'edit-input';
+    inp.type = 'text';
+    inp.maxLength = 200;
+    inp.placeholder = T('todo.placeholder');
+    inp.value = addDraft;
+    inp.addEventListener('input', () => {
+      addDraft = inp.value;
+    });
+    inp.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        e.preventDefault();
+        commitNew();
+      } else if (e.key === 'Escape') {
+        e.preventDefault();
+        cancelNew();
+      }
+    });
+    inp.addEventListener('blur', () => {
+      if (adding) commitNew();
+    });
+
+    row.append(chk, inp);
+    box.appendChild(row);
+    editingInput = inp;
+    // 行是重建出来的，重建后把光标放回末尾
+    requestAnimationFrame(() => {
+      inp.focus();
+      const n = inp.value.length;
+      try {
+        inp.setSelectionRange(n, n);
+      } catch (err) {
+        /* 忽略 */
+      }
+    });
+  }
+
+  // 双击某一行进入修改；回车保存，Esc 放弃，点别处也保存
+  function startEdit(it) {
+    if (editingId) return;
+    if (adding) {
+      adding = false;
+      addDraft = '';
+    }
+    editingId = it.id;
+    editDraft = it.content;
+    render();
+  }
+
+  function cancelEdit() {
+    editingId = 0;
+    editDraft = '';
+    editingInput = null;
+    render();
+  }
+
+  async function commitEdit(it) {
+    if (editingId !== it.id) return;
+    const val = editDraft.trim();
+    editingId = 0;
+    editDraft = '';
+    editingInput = null;
+    if (!val || val === it.content) {
+      render();
+      return;
+    }
+    skipEventUntil = Date.now() + 800;
+    try {
+      await invoke('todo_update', { id: it.id, content: val });
+      await load();
+    } catch (e) {
+      render();
+      flash(T('todo.updateFailed', { err: String(e) }));
+    }
+  }
+
+  async function removeItem(it) {
+    skipEventUntil = Date.now() + 800;
+    try {
+      await invoke('todo_delete', { id: it.id });
+      await load();
+    } catch (e) {
+      flash(T('todo.deleteFailed', { err: String(e) }));
+    }
+  }
+
+  function startAdd() {
+    if (collapsed) setCollapsed(false);   // 收起态点新增：先展开
+    if (adding) {
+      if (editingInput) editingInput.focus();
+      return;
+    }
+    adding = true;
+    addDraft = '';
+    render();
+  }
+
+  function cancelNew() {
+    adding = false;
+    addDraft = '';
+    editingInput = null;
+    render();
+  }
+
+  async function commitNew() {
+    if (!adding) return;
+    const text = addDraft.trim();
+    adding = false;
+    addDraft = '';
+    editingInput = null;
+    if (!text) {
+      render();
+      return;
+    }
+    skipEventUntil = Date.now() + 800;
+    try {
+      await invoke('todo_add', { day: today, content: text });
+      await load();
+    } catch (e) {
+      render();
+      flash(T('todo.addFailed', { err: String(e) }));
+    }
+  }
+
+  // 面板里没地方放弹窗，出错就在列表下方挂一条提示，2.6 秒后自己消失
+  function flash(text) {
+    const el = document.createElement('div');
+    el.className = 'msg';
+    el.textContent = text;
+    $('items').appendChild(el);
+    fitWindow();
+    setTimeout(() => {
+      el.remove();
+      fitWindow();
+    }, 2600);
   }
 
   // 窗口高度跟着内容走：条目少就矮一点，多了到 440 后内部滚动
@@ -216,14 +472,107 @@
   function fitWindow() {
     clearTimeout(fitTimer);
     fitTimer = setTimeout(() => {
-      // 取整要往下取：窗口比内容高出来的那条会露出桌面，在白底上就是一根白线
-      const h = Math.floor(document.querySelector('.glass').getBoundingClientRect().height);
-      const target = Math.max(120, Math.min(560, h));
-      if (Math.abs(target - lastH) < 2) return;   // 高度没变就不折腾窗口
-      lastH = target;
-      const LogicalSize = appWin.LogicalSize;
-      appWin.getCurrentWindow().setSize(new LogicalSize(320, target)).catch(() => {});
+      applyHeight();
     }, 30);
+  }
+
+  // 取整要往下取：窗口比内容高出来的那条会露出桌面，在白底上就是一根白线
+  function contentHeight() {
+    const h = Math.floor(document.querySelector('.glass').getBoundingClientRect().height);
+    // 不设下限：窗口高度必须和卡片高度一致，否则卡片下面会露出一条窗口底色
+    return Math.max(20, Math.min(560, h));
+  }
+
+  function applyHeight() {
+    const box = $('items');
+    // 收起状态下量高度：先把列表临时压到 0，量完还回去
+    const saved = box.style.maxHeight;
+    const needFlatten = collapsed && saved !== '0px';
+    if (needFlatten) box.style.maxHeight = '0px';
+
+    const target = contentHeight();
+    if (needFlatten) box.style.maxHeight = saved;
+
+    if (Math.abs(target - lastH) < 2) return Promise.resolve();
+    lastH = target;
+    const LogicalSize = appWin.LogicalSize;
+    return appWin.getCurrentWindow().setSize(new LogicalSize(320, target)).catch(() => {});
+  }
+
+  // 展开 / 收起：只留 header。高度变化期间窗口每帧跟着内容走，避免先收内容、最后窗口才跳一下
+  let foldRaf = 0;
+  let foldTimer = null;
+  function followWindow(ms) {
+    cancelAnimationFrame(foldRaf);
+    const t0 = performance.now();
+    const step = () => {
+      const target = contentHeight();
+      if (Math.abs(target - lastH) >= 1) {
+        lastH = target;
+        const LogicalSize = appWin.LogicalSize;
+        appWin.getCurrentWindow().setSize(new LogicalSize(320, target)).catch(() => {});
+      }
+      if (performance.now() - t0 < ms + 60) foldRaf = requestAnimationFrame(step);
+      else foldRaf = 0;
+    };
+    foldRaf = requestAnimationFrame(step);
+  }
+
+  function setCollapsed(next) {
+    if (next === collapsed) return;
+    collapsed = next;
+    clearTimeout(foldTimer);
+    const box = $('items');
+    const fold = $('fold');
+    if (fold) {
+      fold.title = T(collapsed ? 'todo.expand' : 'todo.collapse');
+      fold.setAttribute('aria-expanded', collapsed ? 'false' : 'true');
+    }
+
+    if (collapsed) {
+      document.body.classList.add('collapsed', 'folding');
+      box.style.maxHeight = box.scrollHeight + 'px';
+      void box.offsetHeight;                     // 固定起点，否则从 none 起跳没有过渡
+      box.style.maxHeight = '0px';
+      followWindow(260);
+      foldTimer = setTimeout(() => {
+        document.body.classList.remove('folding');
+        fitWindow();
+      }, 300);
+    } else {
+      // 展开：先量出完整高度，再从 0 铺开；窗口全程跟着内容长
+      document.body.classList.add('folding');
+      box.style.maxHeight = '0px';
+      void box.offsetHeight;
+      box.style.maxHeight = 'none';
+      const full = box.scrollHeight;
+      box.style.maxHeight = '0px';
+      document.body.classList.remove('collapsed');
+      void box.offsetHeight;
+      requestAnimationFrame(() => {
+        box.style.maxHeight = full + 'px';
+      });
+      followWindow(260);
+      foldTimer = setTimeout(() => {
+        box.style.maxHeight = '';            // 交回 CSS 的 440 上限，条目再多也不会撑爆窗口
+        document.body.classList.remove('folding');
+        fitWindow();
+      }, 300);
+    }
+  }
+
+  // 窗口是按默认高度建的但一直藏着：等这里排好版、调到内容高度后再显示，
+  // 否则打开瞬间会先看到默认高度、再缩一下。
+  async function revealWindow() {
+    clearTimeout(fitTimer);
+    // 隐藏状态偶尔量不出真实高度（量出来是下限值），这种就先按原样显示，显示后再校
+    if (contentHeight() > 30) await applyHeight();
+    try {
+      await appWin.getCurrentWindow().show();
+    } catch (e) {
+      /* 显示失败就交给 Rust 侧 1.5s 兜底 */
+    }
+    setTimeout(() => fitWindow(), 120);
   }
 
   async function load() {
@@ -262,6 +611,10 @@
   }
 
   // 拖动走 Tauri 自带的 drag-region（对应 .head 上的 data-tauri-drag-region）
+  $('add').addEventListener('click', startAdd);
+
+  $('fold').addEventListener('click', () => setCollapsed(!collapsed));
+
   $('hide').addEventListener('click', () => {
     invoke('todo_float_set', { on: false }).catch(() => {});
   });
@@ -298,6 +651,8 @@
     // 先采一次定配色，之后每 2 秒自动跟一次（换壁纸、挪到别的窗口上都能跟上）
     await probeTone();
     setInterval(probeTone, 2000);
+    // 排好版、高度调准了再显示窗口
+    await revealWindow();
   })();
 })();
 </script>

@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Emitter, Manager};
 
@@ -54,6 +54,51 @@ pub struct LicenseState {
     prompt_pending: AtomicBool,
     /// 这条待提示附带的原因（如「激活码已被作废」），没有则为空串
     prompt_reason: Mutex<String>,
+}
+
+// ------------------------------------------------------------------
+// 命令层闸门
+// ------------------------------------------------------------------
+//
+// 菜单入口（run_tool_menu_item）只是第一道门，真正执行功能的是各个 tauri 命令本身。
+// 只要有任何一处能执行 JS（比如被打开 WebView2 远程调试端口），就能绕过菜单直接 invoke，
+// 所以每个功能命令内部都要再问一次「本机现在有没有有效许可证」。
+//
+// 这里用进程内原子量而不是 app.state()：命令签名差异很大（有些连 AppHandle 都没有），
+// 逐个加参数要改一百多个签名；而授权状态本来就只有「有 / 没有」两种，全局标志最省事也最统一。
+// 同步点在 current() 与 set_lic()，覆盖读盘、激活、复核失效三条全部路径。
+
+static GATE_OPEN: AtomicBool = AtomicBool::new(false);
+static GATE_APP: OnceLock<AppHandle> = OnceLock::new();
+static GATE_PROMPT_AT: AtomicI64 = AtomicI64::new(0);
+
+/// setup 阶段注入 AppHandle，让闸门被触发时能把「输入激活码」气泡弹出来
+pub fn install(app: &AppHandle) {
+    let _ = GATE_APP.set(app.clone());
+}
+
+fn sync_gate(on: bool) {
+    GATE_OPEN.store(on, Ordering::SeqCst);
+}
+
+/// 功能命令的第一行：未授权直接返回错误，并顺手把激活气泡弹出来。
+pub fn gate() -> Result<(), String> {
+    if GATE_OPEN.load(Ordering::SeqCst) {
+        return Ok(());
+    }
+    // 2 秒节流：被脚本连着 invoke 时不要刷出一堆气泡
+    let now = now_sec();
+    let last = GATE_PROMPT_AT.load(Ordering::Relaxed);
+    if now.saturating_sub(last) >= 2
+        && GATE_PROMPT_AT
+            .compare_exchange(last, now, Ordering::SeqCst, Ordering::SeqCst)
+            .is_ok()
+    {
+        if let Some(app) = GATE_APP.get() {
+            notify_unlicensed(app);
+        }
+    }
+    Err("未激活：请先在悬浮球旁边输入激活码".to_string())
 }
 
 // ------------------------------------------------------------------
@@ -280,6 +325,8 @@ fn load_from_disk() -> Option<LicInfo> {
 pub fn current(state: &LicenseState) -> Option<LicInfo> {
     if !state.checked.load(Ordering::Relaxed) {
         let on_disk = load_from_disk();
+        // 命令层闸门跟着一起收敛：读盘结果才是「本机是否已授权」的唯一答案
+        sync_gate(on_disk.is_some());
         *state.lic.lock().unwrap() = on_disk;
         state.checked.store(true, Ordering::Relaxed);
     }
@@ -291,6 +338,8 @@ pub fn is_licensed(state: &LicenseState) -> bool {
 }
 
 fn set_lic(app: &AppHandle, info: Option<LicInfo>) {
+    // 激活成功 / 复核判定失效，都要立刻同步命令层闸门
+    sync_gate(info.is_some());
     let state = app.state::<LicenseState>();
     *state.lic.lock().unwrap() = info;
     state.checked.store(true, Ordering::Relaxed);

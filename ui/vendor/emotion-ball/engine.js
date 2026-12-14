@@ -329,6 +329,8 @@
     this._theme = opts.color
       ? { body: opts.color, eyes: opts.eyeColor || DEFAULT_EYE.color }
       : null;
+    /* 单独指定的眼睛颜色：只覆盖眼睛，不动体色与高光（主题色为空时也能用） */
+    this._eyeOverride = opts.eyeColor || null;
     this._eyeScale = opts.eyeScale || 1;
     this._lastTick = 0;
     this._spin = null;   /* { x, v, t }：弹簧驱动的整圈自旋（彩带触发源） */
@@ -405,6 +407,14 @@
      * color 为空时回到配置自带体色；eyeColor 不给就用默认深色眼睛。 */
     setTheme: function (color, eyeColor) {
       this._theme = color ? { body: color, eyes: eyeColor || DEFAULT_EYE.color } : null;
+      if (!this._active) this.renderStatic();
+      return this;
+    },
+
+    /* ---------- 运行时单独指定眼睛颜色（空 = 恢复默认/跟随主题） ----------
+     * 和 setTheme 分开，是为了「体色用默认米白、只换眼睛」时不连带打开镜面高光。 */
+    setEyeColor: function (color) {
+      this._eyeOverride = color || null;
       if (!this._active) this.renderStatic();
       return this;
     },
@@ -753,6 +763,12 @@
       }
       // 换了体色就让渲染层加强明暗（镜面高光 + 更深的暗部），否则纯色球会显得扁
       pose.body.strong = !!this._theme;
+
+      /* 单独指定的眼睛颜色优先级最高：体色、表情都不影响它 */
+      if (this._eyeOverride) {
+        pose.left.color = this._eyeOverride;
+        pose.right.color = this._eyeOverride;
+      }
 
       /* 开合度 = 配置基础值 × 眨眼弹簧（弹簧可过冲到 1.08） */
       var openS = clamp(this._open.x, 0.02, 1.5);

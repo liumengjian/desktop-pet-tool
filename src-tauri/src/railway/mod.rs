@@ -241,6 +241,7 @@ fn inspect_paths(paths: Vec<String>) -> Vec<PickItem> {
 
 #[tauri::command]
 pub async fn rail_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         let mut exts: Vec<&str> = DOC_EXTS.to_vec();
@@ -281,6 +282,7 @@ pub async fn rail_open_outdir(
     app: AppHandle,
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }
@@ -291,6 +293,7 @@ pub async fn rail_start(
     state: State<'_, RailState>,
     job: RailJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有提取任务在进行中", "An extraction task is already running"));
     }

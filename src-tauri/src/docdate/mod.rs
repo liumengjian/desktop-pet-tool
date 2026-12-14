@@ -157,6 +157,7 @@ fn inspect_paths(paths: Vec<String>) -> Vec<PickItem> {
 
 #[tauri::command]
 pub async fn docdate_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         let label = tr("Word / Excel 文档", "Word / Excel documents");
@@ -197,6 +198,7 @@ pub async fn docdate_open_outdir(
     app: AppHandle,
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }
@@ -208,6 +210,7 @@ pub async fn docdate_start(
     files: Vec<String>,
     format: String,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if crate::docs::date_fix::parse_format(&format).is_none() {
         return Err(tr("未知的日期格式，请重新选择", "Unknown date format"));
     }

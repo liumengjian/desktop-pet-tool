@@ -168,6 +168,7 @@ fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 /// 选一组照片（可多选）。选择框期间不做裁剪收起的判断，由前端屏蔽外部点击。
 #[tauri::command]
 pub async fn face_pick_group(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         app.dialog()
@@ -242,6 +243,7 @@ pub async fn face_start(
     state: State<'_, FaceState>,
     job: MatchJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有比对任务在进行中", "A matching task is already running"));
     }
@@ -296,6 +298,7 @@ pub fn face_cancel(state: State<'_, FaceState>) {
 
 #[tauri::command]
 pub fn face_open_outdir(app: AppHandle, paths: Option<Vec<String>>) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }

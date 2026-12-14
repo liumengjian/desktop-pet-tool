@@ -1,5 +1,5 @@
-// 台湾分房表 → 客人信息表：读分房表 Word 文档（docx 的 w:tbl / doc 的 0x07 行列）里的表格
-// → 规则解析 → 写 xlsx。
+// 台湾分房表 → 客人信息表：读分房表里的表格（docx 的 w:tbl / doc 的控制字符流或网页版
+// HTML / pdf 的表格线还原）→ 规则解析 → 写 xlsx。
 //
 // 全程零模型、零联网：分房表是 Word 真表格（w:tbl），字段在模板里的位置固定，
 // 按「单元格 → 拆行 → 取段」就能稳拿（规则都在 parse.rs）。唯一需要「理解」的一步是
@@ -23,9 +23,9 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::docs::zip_min::read_zip;
 use parse::{build_table, collect_guests, DepDate};
 
-/// 只收 Word：docx 走 OOXML 表格，doc 走 OLE 文本流（0x07 切行列），两者结果一致；
-/// PDF / 图片走「证件信息提取」那套 OCR，不在本工具范围内。
-pub const DOC_EXTS: &[&str] = &["docx", "doc"];
+/// 收三种来源：docx（OOXML 表格）、doc（OLE 文本流 0x07 切行列 / 网页版 HTML）、
+/// pdf（PDF 里的表格线还原单元格）。三者都归到同一套「表 → 行 → 格子」。
+pub const DOC_EXTS: &[&str] = &["docx", "doc", "pdf"];
 
 #[derive(Default)]
 pub struct RoomListState {
@@ -191,6 +191,21 @@ fn decode_html(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
         return s.trim_start_matches('\u{feff}').to_string();
     }
+    // UTF-16 LE/BE BOM：去掉 BOM 后直接按 UTF-16 解，不能走 MultiByteToWideChar（那是单字节代码页）。
+    if bytes.starts_with(b"\xff\xfe") {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_le_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
+    if bytes.starts_with(b"\xfe\xff") {
+        let units: Vec<u16> = bytes[2..]
+            .chunks_exact(2)
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect();
+        return String::from_utf16_lossy(&units);
+    }
     let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).to_ascii_lowercase();
     let cp: u32 = if head.contains("gb2312") || head.contains("gbk") || head.contains("gb18030") {
         936
@@ -217,7 +232,7 @@ fn decode_html(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&out[..got as usize])
 }
 
-/// 取文档里的表格：docx（OOXML）、doc（OLE 文本流）、网页版 doc（HTML）三种都归到
+/// 取文档里的表格：docx（OOXML）、doc（OLE 文本流）、网页版 doc（HTML）、PDF 四种都归到
 /// 「表 → 行 → 单元格（格内换行用 \n）」，后面的规则层不用关心来源格式。
 fn document_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
     let head = {
@@ -232,6 +247,9 @@ fn document_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
     };
     if head.is_empty() {
         return Err(tr("文件是空的", "Empty file"));
+    }
+    if head.starts_with(b"%PDF") {
+        return pdf_tables(path);
     }
     if head.starts_with(b"PK\x03\x04") {
         let xml = docx_xml(path)?;
@@ -249,6 +267,64 @@ fn document_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
     }
     let raw = crate::docs::doc_binary::doc_raw_text(path)?;
     Ok(parse::tables_from_doc_stream(&raw))
+}
+
+/// PDF → 表格。pdf_extract 会顺着页面里的横竖线还原出单元格（合并格带 span），
+/// 没有表格线的页退化成「一行一格」，交给规则层按内容认。
+fn pdf_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
+    use crate::docs::pdf_extract::{self, PageItem};
+    let pages = pdf_extract::extract(path, &|| false)?;
+    let mut tables: Vec<Vec<Vec<String>>> = Vec::new();
+    let mut loose: Vec<Vec<String>> = Vec::new();
+    for page in pages.iter() {
+        for item in page.items.iter() {
+            match item {
+                PageItem::Table(t) => {
+                    let rows: Vec<Vec<String>> = t
+                        .rows
+                        .iter()
+                        .map(|row| {
+                            row.iter()
+                                .map(|c| {
+                                    c.text
+                                        .lines()
+                                        .map(|l| l.trim())
+                                        .filter(|l| !l.is_empty())
+                                        .collect::<Vec<&str>>()
+                                        .join("\n")
+                                })
+                                .collect::<Vec<String>>()
+                        })
+                        .collect();
+                    if rows.len() > 1 {
+                        tables.push(rows);
+                    }
+                }
+                PageItem::Line(line) => {
+                    let text = line.text.trim();
+                    if !text.is_empty() {
+                        loose.push(vec![text.to_string()]);
+                    }
+                }
+                PageItem::Image(_) => {}
+            }
+        }
+    }
+    if !tables.is_empty() {
+        // 表格外的抬头（團號 / PERIOD / 出發日期）对「出发日」有用，补到最后一张表后面
+        if !loose.is_empty() {
+            tables.push(loose);
+        }
+        return Ok(tables);
+    }
+    if loose.is_empty() {
+        return Err(tr(
+            "PDF 里没有可提取的文字（可能是扫描件），请先转成 Word 或 Excel 再提取",
+            "No text in this PDF (probably a scan); convert it to Word/Excel first",
+        ));
+    }
+    // 没有表格线：把整页文字按行塞进一列表格，至少能给出可读的错误而不是空表
+    Ok(vec![loose])
 }
 
 /// 解析一个分房表文档：出发日优先取表头「期間：2026/12/04～2026/12/11」，
@@ -277,9 +353,10 @@ fn parse_document(path: &Path) -> Result<(Vec<parse::Guest>, DepDate), String> {
 
 #[tauri::command]
 pub async fn room_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let label = tr("分房表（Word）", "Rooming list (Word)");
+        let label = tr("分房表（Word / PDF）", "Rooming list (Word / PDF)");
         app.dialog()
             .file()
             .add_filter(label.as_str(), DOC_EXTS)
@@ -310,6 +387,7 @@ pub async fn room_open_outdir(
     app: AppHandle,
     paths: Option<Vec<String>>,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }
@@ -320,6 +398,7 @@ pub async fn room_start(
     state: State<'_, RoomListState>,
     job: RoomJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr(
             "已有提取任务在进行中",

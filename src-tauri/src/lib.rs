@@ -32,9 +32,10 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const DRAG_DEAD_ZONE: i32 = 6;
 const POLL_MS: u64 = 33;
 const SETTINGS_W: f64 = 540.0;
-/// settings.html 的内容实测 409px（540 宽下 body scrollHeight，含语言行），
-/// 窗口内高按内容给足余量，避免按钮下方出现空白或出现滚动条。
-const SETTINGS_H: f64 = 412.0;
+/// 只是建窗口时的首帧 / 兜底高度。真实高度由 settings.html 量 scrollHeight 后
+/// 通过 settings_fit 反推（540 宽下实测约 900px：四张卡片 + 页头 + 底部操作条）。
+/// 窗口在量完之前不显示，所以这个值偏大偏小都不影响观感，别拿它当最终尺寸。
+const SETTINGS_H: f64 = 900.0;
 /// 主窗口逻辑尺寸。窗口本身透明且用 SetWindowRgn 裁出可见区域，
 /// 尺寸给足是为了让文档气泡（列表 / 按钮 / 结果）有足够的可视空间。
 const MAIN_W: f64 = 500.0;
@@ -92,6 +93,12 @@ struct Config {
     /// 今日待办是否悬浮在桌面上（右上角毛玻璃窗）。改它由 todo 模块负责落盘。
     #[serde(default)]
     todo_float: bool,
+    /// 每天唤醒悬浮球提醒待办的时间点，形如 "09:30"；空串 = 不提醒。
+    #[serde(default = "default_remind_at")]
+    todo_remind_at: String,
+    /// 每日待办唤醒开关，默认开。
+    #[serde(default = "default_remind_on")]
+    todo_remind_on: bool,
     /// 屏幕亮度 / 色温：按显示器设备名记住上次的设定，启动时补回。
     #[serde(default)]
     screen_levels: Vec<display::ScreenLevel>,
@@ -101,7 +108,10 @@ struct Config {
     /// 悬浮球体色，形如 "#F3F0EA"；旧配置没有时用默认米白。
     #[serde(default = "default_ball_color")]
     ball_color: String,
-    /// 悬浮球直径（CSS px），48~96；旧配置没有时用 64。
+    /// 悬浮球眼睛颜色，形如 "#1A1A1A"；空串 = 自动（按体色明暗配深/浅）。
+    #[serde(default)]
+    ball_eye_color: String,
+    /// 悬浮球直径（CSS px），56~200；旧配置没有时用 64。
     #[serde(default = "default_ball_size")]
     ball_size: u32,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
@@ -122,6 +132,15 @@ fn default_ball_size() -> u32 {
 
 fn default_lang() -> String {
     "zh".to_string()
+}
+
+/// 默认每天 17:30 提醒一次待办
+fn default_remind_at() -> String {
+    "17:30".to_string()
+}
+
+fn default_remind_on() -> bool {
+    true
 }
 
 fn default_album_cols() -> usize {
@@ -155,9 +174,12 @@ impl Default for Config {
             album_dir: default_album_dir(),
             note_hotkey: Vec::new(),
             todo_float: false,
+            todo_remind_at: default_remind_at(),
+            todo_remind_on: true,
             screen_levels: Vec::new(),
             api_base: String::new(),
             ball_color: default_ball_color(),
+            ball_eye_color: String::new(),
             ball_size: default_ball_size(),
             last_update_check: 0,
             pending_update_version: String::new(),
@@ -455,7 +477,9 @@ fn start_global_tracking(app: AppHandle) {
             let combo = note::hotkey_active(&hotkey);
             let snip_open = app.get_webview_window("snip")
                 .is_some_and(|window| window.is_visible().unwrap_or(false));
-            if note::hotkey_trigger(combo, prev_combo, snip_open, note::hotkey_recording(&app)) {
+            if note::hotkey_trigger(combo, prev_combo, snip_open, note::hotkey_recording(&app))
+                && license::gate().is_ok()
+            {
                 let app_h = app.clone();
                 let _ = tauri::async_runtime::spawn(async move {
                     note::enter_snip(&app_h);
@@ -550,7 +574,7 @@ fn config_set(
     // 而那段代码又需要配置，就会在同一线程上把不可重入的 Mutex 锁死。
     let prev_appearance = {
         let g = state.config.lock().unwrap();
-        (g.ball_color.clone(), g.ball_size)
+        (g.ball_color.clone(), g.ball_eye_color.clone(), g.ball_size)
     };
     let cfg = {
         let mut guard = state.config.lock().unwrap();
@@ -572,7 +596,9 @@ fn config_set(
         current != i18n::is_en()
     };
     // 悬浮球外观：颜色/大小变了就通知主窗口，让它就地换色、改直径（不用重启）
-    let appearance_changed = prev_appearance.0 != cfg.ball_color || prev_appearance.1 != cfg.ball_size;
+    let appearance_changed = prev_appearance.0 != cfg.ball_color
+        || prev_appearance.1 != cfg.ball_eye_color
+        || prev_appearance.2 != cfg.ball_size;
     if lang_changed {
         // 托盘菜单只就地改文案，绝不重建/替换：Windows 上运行时 tray.set_menu()
         // 会让主线程等消息泵，实测直接把应用卡死（右键菜单是点击时新建的，不受影响）。
@@ -591,6 +617,7 @@ fn config_set(
                     serde_json::json!({
                         "lang": cfg.lang,
                         "ballColor": cfg.ball_color,
+                        "ballEyeColor": cfg.ball_eye_color,
                         "ballSize": cfg.ball_size,
                     }),
                 );
@@ -974,11 +1001,16 @@ fn settings_fit(app: AppHandle, height: f64) {
         .inner_size()
         .map(|s| s.height as f64 / scale)
         .unwrap_or(0.0);
-    if (cur_h - h).abs() < 1.0 {
-        return;
+    if (cur_h - h).abs() >= 1.0 {
+        let _ = w.set_size(tauri::LogicalSize::new(SETTINGS_W, h));
+        center_settings(&w, h);
     }
-    let _ = w.set_size(tauri::LogicalSize::new(SETTINGS_W, h));
-    center_settings(&w, h);
+    // 尺寸落定后再显示：用户第一眼看到的就是最终高度，不会出现「弹出后被撑开」的跳变。
+    // 窗口已经显示时这里什么都不做，后续的量高只管改尺寸。
+    if !w.is_visible().unwrap_or(true) {
+        let _ = w.show();
+        let _ = w.set_focus();
+    }
 }
 
 /// 把设置窗口摆到鼠标所在屏幕工作区的正中间。
@@ -1028,9 +1060,6 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
         let _ = w.set_focus();
         return;
     }
-    let (sx, sy, sw, sh) = monitor_from_point();
-    let x = sx + ((sw as f64 - SETTINGS_W) / 2.0) as i32;
-    let y = sy + ((sh as f64 - SETTINGS_H) / 2.0) as i32;
     let app_thread = app.clone();
     let _ = app.run_on_main_thread(move || {
         match tauri::WebviewWindowBuilder::new(
@@ -1038,13 +1067,15 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
             "settings",
             tauri::WebviewUrl::App("settings.html".into()),
         )
+        .devtools(false)
         .title("设置")
         .inner_size(SETTINGS_W, SETTINGS_H)
         .resizable(false)
-        .position(x as f64, y as f64)
-        // 先不显示：等按物理像素摆到正中再 show，避免在旧位置闪一下
+        // 不在这里给 position：builder 收的是逻辑坐标，而 rcWork 是物理像素，
+        // 缩放不是 100% 时会先偏一截再被 center_settings 拉回来。窗口在定尺寸前不显示，
+        // 位置统一交给 center_settings（物理像素 set_position）处理就够了。
         .visible(false)
-        .focused(true)
+        .focused(false)
         .build()
         {
             Ok(win) => {
@@ -1052,9 +1083,24 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
                 if let Ok(h) = win.hwnd() {
                     set_neutral_titlebar(h.0 as isize);
                 }
+                // 按占位高度先摆好位置：页面正常时会立刻被 settings_fit 纠正，这里只保证
+                // 兜底显示那一帧也在屏幕中间。
                 center_settings(&win, SETTINGS_H);
-                let _ = win.show();
-                let _ = win.set_focus();
+                // 兜底：页面脚本出错 / 没调 settings_fit 时，400ms 后照样把窗口显示出来，
+                // 不能因为量高失败就让用户点了设置什么都不弹。
+                let fallback = app_thread.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(std::time::Duration::from_millis(400));
+                    let handle = fallback.clone();
+                    let _ = fallback.run_on_main_thread(move || {
+                        if let Some(w) = handle.get_webview_window("settings") {
+                            if !w.is_visible().unwrap_or(true) {
+                                let _ = w.show();
+                                let _ = w.set_focus();
+                            }
+                        }
+                    });
+                });
             }
             Err(e) => {
                 // 不要 panic（release 配置了 panic=abort，panic 会导致整个应用闪退）
@@ -1123,6 +1169,7 @@ fn open_license_window_now(app: AppHandle, mode: &'static str) {
             LABEL,
             tauri::WebviewUrl::App("license.html".into()),
         )
+        .devtools(false)
         .title(title)
         .inner_size(w, h)
         .resizable(mode == "codes")
@@ -1825,8 +1872,8 @@ fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
         vec![
             menu_item("face", i18n::t("人脸比对", "Face matching"), "face"),
             menu_item("album", i18n::t("图片排版", "Image Layout"), "album"),
-            menu_item("idcard", i18n::t("证件信息提取", "Extract card info"), "idcard"),
             menu_item("extract", i18n::t("文件提取", "Extract files"), "extract"),
+            menu_item("idcard", i18n::t("证件信息提取", "Extract card info"), "idcard"),
             menu_item(
                 "rail",
                 i18n::t("铁路订车单信息提取", "Extract railway tickets"),
@@ -2164,6 +2211,8 @@ async fn download_start(
     state: State<'_, AppState>,
     url: String,
 ) -> Result<DownloadResult, String> {
+    // 气泡里粘链接直接下载属于工具功能，未激活时同样拦在命令层
+    license::gate()?;
     let parsed = url::Url::parse(&url).map_err(|_| "链接格式不正确".to_string())?;
     if !matches!(parsed.scheme(), "http" | "https") {
         return Err("仅支持 http/https 链接".to_string());
@@ -2225,6 +2274,15 @@ async fn download_start(
 // ============== 入口 ==============
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // 安全：WebView2 在创建环境时会读这几个环境变量，其中
+    // WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS 能追加 --remote-debugging-port 之类的 Chromium 参数。
+    // 一旦被外部设上，任何人都能连上本机调试端口，在页面里执行任意 JS 并直接 invoke 后端命令，
+    // 完全绕过悬浮球菜单上的授权校验。这里在建任何 WebView 之前清掉（本程序自己不需要它们）。
+    // 注意：只能挡住「设环境变量」这一种做法，改二进制的人还是能绕，真正的兜底是每个命令自身的 gate()。
+    std::env::remove_var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS");
+    std::env::remove_var("WEBVIEW2_WAIT_FOR_SCRIPT_DEBUGGER");
+    std::env::remove_var("WEBVIEW2_PIPE_FOR_SCRIPT_DEBUGGER");
+
     // 单实例：资源管理器右键「文件粉碎」在多选时会对每个选中项各拉起一次进程，
     // 后启动的实例只把路径转交给已在运行的主实例，然后自己退出，避免桌面堆出多个悬浮球。
     // --fetch-pdf-deps（安装期预下载）与 --elevated（以管理员重启）必须是独立进程。
@@ -2367,6 +2425,8 @@ pub fn run() {
             }
 
             let (menu, menu_items) = build_menu(app.handle(), &cfg, true)?;
+            // 命令层闸门：把 AppHandle 交给 license 模块，未授权时被命令拦下也能弹出激活气泡
+            license::install(app.handle());
             let licensed_at_start = license::is_licensed(&app.state::<license::LicenseState>());
             {
                 let state = app.state::<AppState>();
@@ -2572,6 +2632,7 @@ pub fn run() {
             todo::todo_delete,
             todo::todo_float_set,
             todo::todo_probe_tone,
+            todo::ui_log,
             note::note_set_hotkey_recording,
             note::note_get_snip,
             note::note_snip_ready,

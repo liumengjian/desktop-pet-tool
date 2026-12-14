@@ -433,6 +433,7 @@ fn run_search(
 /// 可搜索的磁盘 / 已映射网络盘清单（供前端展示，不在界面里猜）
 #[tauri::command]
 pub async fn fs_targets() -> Result<TargetsPayload, String> {
+    crate::license::gate()?;
     tauri::async_runtime::spawn_blocking(|| TargetsPayload {
         local: local_roots(),
         network: network_roots(),
@@ -444,6 +445,7 @@ pub async fn fs_targets() -> Result<TargetsPayload, String> {
 /// 选择网络共享盘（系统文件夹选择框，支持浏览网络位置）
 #[tauri::command]
 pub async fn fs_pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    crate::license::gate()?;
     #[cfg(target_os = "windows")]
     {
         let _ = app;
@@ -557,6 +559,7 @@ pub async fn fs_search(
     state: State<'_, SearchState>,
     req: SearchRequest,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     let raw = req.query.trim().to_string();
     if raw.is_empty() {
         return Err(tr(
@@ -606,6 +609,7 @@ pub fn fs_cancel(state: State<'_, SearchState>) {
 /// 在资源管理器里定位（打开所在文件夹并选中该文件）
 #[tauri::command]
 pub async fn fs_reveal(path: String) -> Result<(), String> {
+    crate::license::gate()?;
     tauri::async_runtime::spawn_blocking(move || reveal_blocking(path))
         .await
         .map_err(|e| e.to_string())?
@@ -629,6 +633,7 @@ fn reveal_blocking(path: String) -> Result<(), String> {
 /// 用系统默认程序打开文件
 #[tauri::command]
 pub async fn fs_open(path: String) -> Result<(), String> {
+    crate::license::gate()?;
     tauri::async_runtime::spawn_blocking(move || open_blocking(path))
         .await
         .map_err(|e| e.to_string())?

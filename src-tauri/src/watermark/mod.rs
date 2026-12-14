@@ -202,6 +202,7 @@ fn unique_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 /// 选一张待处理图片。选择框期间不做裁剪收起的判断，由前端屏蔽外部点击。
 #[tauri::command]
 pub async fn wm_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
+    crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
         app.dialog()
@@ -238,6 +239,7 @@ pub async fn wm_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
 /// 读取图片并返回画布显示用的 JPEG 缩略图（dataURL）。原图仍由 sidecar 按路径读取。
 #[tauri::command]
 pub fn wm_thumbnail(path: String) -> Result<ThumbInfo, String> {
+    crate::license::gate()?;
     let p = Path::new(&path);
     let img = image::open(p).map_err(|e| format!("无法解码图片: {}", e))?;
     let orig_w = img.width();
@@ -299,6 +301,7 @@ pub async fn wm_start(
     state: State<'_, WatermarkState>,
     job: EraseJob,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.running.swap(true, Ordering::SeqCst) {
         return Err(tr("已有去水印任务在进行中", "A watermark task is already running"));
     }
@@ -352,6 +355,7 @@ pub fn wm_cancel(state: State<'_, WatermarkState>) {
 
 #[tauri::command]
 pub fn wm_open_outdir(app: AppHandle, paths: Option<Vec<String>>) -> Result<(), String> {
+    crate::license::gate()?;
     let dir = crate::docs::resolve_output_dir(&app);
     crate::reveal::open_folder_selecting(&dir, paths.as_deref().unwrap_or(&[]))
 }

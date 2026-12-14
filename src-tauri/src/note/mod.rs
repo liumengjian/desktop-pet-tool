@@ -270,6 +270,7 @@ fn prepare_snip(app: &AppHandle) {
 pub fn warmup(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
     if let Some(window) = app.get_webview_window("snip") { return Ok(window); }
     WebviewWindowBuilder::new(app, "snip", WebviewUrl::App("snip.html".into()))
+        .devtools(false)
         .title("").decorations(false).resizable(false).inner_size(1.0, 1.0)
         .focused(false).shadow(false).always_on_top(true).visible(false)
         .skip_taskbar(true).build()
@@ -299,12 +300,14 @@ fn retire_snip(app: &AppHandle) {
 pub async fn note_get_snip(
     state: State<'_, NoteState>,
 ) -> Result<Option<SnipPayload>, String> {
+    crate::license::gate()?;
     Ok(state.snip.lock().unwrap().clone())
 }
 
 /// Reveal only a prepared compositor surface, never the initial blank WebView.
 #[tauri::command]
 pub fn note_snip_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::license::gate()?;
     if window.label() != "snip" { return Err("无效截图窗口".into()); }
     let state = app.state::<NoteState>();
     if state.snip.lock().unwrap().is_none() { return Err("截图会话已结束".into()); }
@@ -320,6 +323,7 @@ pub fn note_snip_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<(
 /// Reveal the decoded note before retiring the screenshot surface.
 #[tauri::command]
 pub fn note_window_ready(app: AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    crate::license::gate()?;
     let state = app.state::<NoteState>();
     if !state.notes.lock().unwrap().contains_key(window.label()) {
         return Err("便签不存在".into());
@@ -341,6 +345,7 @@ pub async fn note_confirm(
     state: State<'_, NoteState>,
     rect: Rect,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if state.confirming.swap(true, Ordering::SeqCst) { return Err("截图正在完成".into()); }
     struct ConfirmGuard<'a>(&'a AtomicBool);
     impl Drop for ConfirmGuard<'_> {
@@ -394,6 +399,7 @@ pub async fn note_confirm(
     let (tx, rx) = std::sync::mpsc::channel();
     let scheduled = app.run_on_main_thread(move || {
         match WebviewWindowBuilder::new(&app_t, &label_t, WebviewUrl::App("note.html".into()))
+            .devtools(false)
             .title("")
             .decorations(false)
             .resizable(false)
@@ -459,6 +465,7 @@ pub async fn note_get_note(
     state: State<'_, NoteState>,
     window: tauri::WebviewWindow,
 ) -> Result<Option<String>, String> {
+    crate::license::gate()?;
     let label = window.label().to_string();
     Ok(state.notes.lock().unwrap().get(&label).cloned())
 }
@@ -486,6 +493,7 @@ pub fn note_resize(
     css_h: f64,
     anchor: String,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if !(w.is_finite() && h.is_finite() && css_w.is_finite() && css_h.is_finite())
         || css_w < 1.0
         || css_h < 1.0
@@ -535,6 +543,7 @@ pub fn hotkey_active(cfg: &[String]) -> bool {
 pub fn note_set_hotkey_recording(
     window: tauri::WebviewWindow, state: State<'_, NoteState>, active: bool,
 ) -> Result<(), String> {
+    crate::license::gate()?;
     if window.label() != "settings" { return Err("仅设置窗口可录制快捷键".into()); }
     state.hotkey_recording.store(active, Ordering::SeqCst);
     Ok(())

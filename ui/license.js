@@ -9,6 +9,9 @@ window.addEventListener('error', (ev) => {
 
 const { invoke } = window.__TAURI__.core;
 
+// 屏蔽 WebView2 默认右键菜单（含「检查」）：激活/登录窗不需要右键功能
+document.addEventListener('contextmenu', (e) => e.preventDefault());
+
 const qs = new URLSearchParams(location.search);
 // 模式/语言优先取窗口初始化脚本注入的全局变量（不依赖 URL query）
 const MODE = window.__DPT_LICENSE_MODE__ || qs.get('mode') || 'activate';

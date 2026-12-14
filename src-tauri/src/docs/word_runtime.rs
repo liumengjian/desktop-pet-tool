@@ -37,6 +37,16 @@ fn validate_runtime(root: &Path) -> Result<(), String> {
     }
     let share = root.join("share"); safe_path(&share)?;
     if !share.is_dir() { return Err("Word 运行时缺少 share 目录".into()); }
+    // 旧版管理映像打包时可能残留未替换的 <installmode> 占位符；LibreOffice 读到它
+    // 会判定 bootstrap.ini 损坏并在每次 headless 启动时弹窗。解压后统一回填为便携模式。
+    let bootstrap = root.join("program/bootstrap.ini");
+    safe_path(&bootstrap)?;
+    if let Ok(ini) = fs::read_to_string(&bootstrap) {
+        if ini.contains("<installmode>") {
+            let fixed = ini.replace("<installmode>", "portable");
+            fs::write(&bootstrap, fixed).map_err(err)?;
+        }
+    }
     Ok(())
 }
 // Polling is confined to the dedicated caller worker. It keeps cancellation responsive

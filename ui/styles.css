@@ -1,6 +1,6 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
-/* 悬浮球的尺寸与锚点：直径可在设置里调（48~96），其余元素全部跟着这个变量走，
+/* 悬浮球的尺寸与锚点：直径可在设置里调（56~200），其余元素全部跟着这个变量走，
    这样改大小不会牵连气泡位置和可点击区域的计算。 */
 :root {
   --ball-size: 64px;
@@ -46,6 +46,16 @@ body {
 .float-button:active {
   cursor: grabbing;
   transform: scale(0.98);
+}
+
+/* 到点唤醒：球左右晃几下，提示用户去看弹出的待办气泡 */
+.float-button.remind {
+  animation: ballRemind 0.6s ease-in-out 3;
+}
+@keyframes ballRemind {
+  0%, 100% { transform: translateX(0) scale(1); }
+  25% { transform: translateX(-3px) scale(1.05); }
+  75% { transform: translateX(3px) scale(1.05); }
 }
 
 /* emotion-ball 渲染容器：占满整个主体，SVG 随容器自适应缩放 */
@@ -1230,7 +1240,9 @@ body.menu-open .ctx-item { cursor: default; }
 .tr-result-text::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
 
 /* ===== 今日待办气泡：月历选日 + 当日清单（球边完成，不开窗） ===== */
-.todo-bubble { width: 360px; }
+.todo-bubble { width: 360px; transition: height 0.3s ease; }
+/* 高度过渡期间把溢出的内容裁掉，过渡结束由 JS 撤掉，小尾巴不受影响 */
+.todo-bubble.resizing { overflow: hidden; }
 .todo-bubble .bubble-title { font-size: 12px; }
 .todo-head-right {
   display: flex;
@@ -1372,8 +1384,6 @@ body.menu-open .ctx-item { cursor: default; }
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: 178px;
-  overflow-y: auto;
   padding-right: 2px;
 }
 .todo-list::-webkit-scrollbar { width: 5px; }
@@ -1434,6 +1444,20 @@ body.menu-open .ctx-item { cursor: default; }
 }
 .todo-item:hover .todo-del { opacity: 1; }
 .todo-del:hover { color: #d9534f; background: #fdeaea; }
+/* 双击后原地变成输入框，版式不跳 */
+.todo-text-edit {
+  flex: 1;
+  min-width: 0;
+  padding: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #333;
+  user-select: text;
+}
 /* 已完成：实心勾 + 灰字 + 删除线 */
 .todo-item.done { background: #f2f4f7; }
 .todo-item.done .todo-check {

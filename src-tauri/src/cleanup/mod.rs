@@ -468,6 +468,7 @@ impl Progress {
 
 #[tauri::command]
 pub async fn cleanup_open(app: AppHandle, tab: Option<String>) -> Result<(), String> {
+    crate::license::gate()?;
     let tab = tab.unwrap_or_else(|| "junk".to_string());
     {
         let state = app.state::<CleanupState>();
@@ -486,6 +487,7 @@ pub async fn cleanup_open(app: AppHandle, tab: Option<String>) -> Result<(), Str
             "cleanup",
             tauri::WebviewUrl::App("cleanup.html".into()),
         )
+        .devtools(false)
         .title(crate::i18n::t("磁盘清理", "Disk cleanup"))
         .inner_size(1000.0, 760.0)
         .min_inner_size(900.0, 640.0)
@@ -533,11 +535,13 @@ pub fn cleanup_admin() -> bool {
 
 #[tauri::command]
 pub fn cleanup_reveal(path: String) -> Result<(), String> {
+    crate::license::gate()?;
     reveal(&path)
 }
 
 #[tauri::command]
 pub fn cleanup_elevate(app: AppHandle) -> Result<(), String> {
+    crate::license::gate()?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().replace('\'', "''");
     // --elevated 让新实例跳过单实例判定（否则会被当成「已有实例」直接退出）
@@ -582,6 +586,7 @@ where
 
 #[tauri::command]
 pub async fn junk_scan(app: AppHandle) -> Result<junk::JunkReport, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -600,6 +605,7 @@ pub async fn junk_clean(
     ids: Vec<String>,
     confirm: bool,
 ) -> Result<CleanResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let cached = handle
@@ -622,6 +628,7 @@ pub async fn large_scan(
     drives: Vec<String>,
     min_mb: u64,
 ) -> Result<Vec<walk::FileItem>, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -641,6 +648,7 @@ pub async fn large_scan(
 
 #[tauri::command]
 pub async fn large_delete(app: AppHandle, paths: Vec<String>) -> Result<CleanResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -656,6 +664,7 @@ pub async fn cdrive_analyze(
     app: AppHandle,
     path: Option<String>,
 ) -> Result<cdrive::AnalyzeResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -668,6 +677,7 @@ pub async fn cdrive_analyze(
 
 #[tauri::command]
 pub async fn cdrive_system(app: AppHandle) -> Result<cdrive::SystemReport, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -682,11 +692,13 @@ pub async fn cdrive_system(app: AppHandle) -> Result<cdrive::SystemReport, Strin
 
 #[tauri::command]
 pub async fn cdrive_component_size() -> Result<u64, String> {
+    crate::license::gate()?;
     blocking(cdrive::component_store_bytes).await?
 }
 
 #[tauri::command]
 pub async fn cache_scan(app: AppHandle) -> Result<cache::CacheReport, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -705,6 +717,7 @@ pub async fn cache_clean(
     selections: Vec<cache::CacheSelection>,
     confirm: bool,
 ) -> Result<CleanResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let cached = handle
@@ -724,6 +737,7 @@ pub async fn cache_clean(
 
 #[tauri::command]
 pub async fn startup_scan(app: AppHandle) -> Result<startup::StartupReport, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -740,6 +754,7 @@ pub async fn startup_set(
     id: String,
     enable: bool,
 ) -> Result<startup::StartupReport, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -755,6 +770,7 @@ pub async fn cdrive_action(
     id: String,
     confirm: bool,
 ) -> Result<CleanResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -772,6 +788,7 @@ pub fn apps_list(app: AppHandle) -> Vec<cdrive::AppEntry> {
 
 #[tauri::command]
 pub async fn apps_sizes(app: AppHandle, paths: Vec<String>) -> Result<Vec<cdrive::AppSize>, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -789,6 +806,7 @@ pub async fn apps_migrate(
     target_drive: String,
     confirm: bool,
 ) -> Result<cdrive::MigrateResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
@@ -805,6 +823,7 @@ pub async fn apps_uninstall(
     path: String,
     confirm: bool,
 ) -> Result<cdrive::UninstallResult, String> {
+    crate::license::gate()?;
     let handle = app.clone();
     blocking(move || {
         let state = handle.state::<CleanupState>();
