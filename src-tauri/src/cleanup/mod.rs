@@ -11,6 +11,7 @@ pub mod cdrive;
 pub mod junk;
 pub mod large;
 pub mod reg;
+pub mod startup;
 pub mod walk;
 
 use serde::Serialize;
@@ -717,6 +718,33 @@ pub async fn cache_clean(
         state.cancel.store(false, Ordering::SeqCst);
         let cancel = state.cancel.clone();
         cache::clean(&report, &selections, confirm, &cancel)
+    })
+    .await?
+}
+
+#[tauri::command]
+pub async fn startup_scan(app: AppHandle) -> Result<startup::StartupReport, String> {
+    let handle = app.clone();
+    blocking(move || {
+        let state = handle.state::<CleanupState>();
+        state.begin();
+        let cancel = state.cancel.clone();
+        startup::scan(&cancel)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn startup_set(
+    app: AppHandle,
+    id: String,
+    enable: bool,
+) -> Result<startup::StartupReport, String> {
+    let handle = app.clone();
+    blocking(move || {
+        let state = handle.state::<CleanupState>();
+        state.cancel.store(false, Ordering::SeqCst);
+        startup::set_enabled(&id, enable)
     })
     .await?
 }

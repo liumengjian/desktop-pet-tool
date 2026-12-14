@@ -266,8 +266,7 @@ body {
 .app-prog .progbar { flex: 1; }
 .app-prog span { flex: none; font-size: 10px; color: #8e8a9c; white-space: nowrap; }
 
-.progbar { height: 4px; border-radius: 3px; background: #eceaf3; overflow: hidden; }
-.progbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #6f6b7d, #b3aec2); transition: width .2s; }
+.progbar { height: 4px; border-radius: 3px; background: #eceaf3; overflow: hidden; }.progbar i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #6f6b7d, #b3aec2); transition: width .2s; }
 .indet .progbar i { width: 35%; animation: slide 1.2s ease-in-out infinite; transition: none; }
 
 .cache-list { display: flex; flex-direction: column; gap: 4px; max-height: 420px; overflow: auto; padding-right: 2px; margin-top: 8px; }
@@ -322,6 +321,53 @@ body {
 .cache-cell span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cache-cell.zero { opacity: .45; }
 .cache-cell.zero input { cursor: default; }
+
+/* 启动项 */
+.list-head.startup-head {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 168px;
+  gap: 10px;
+  padding: 0 10px;
+}
+.startup-head span:last-child { text-align: right; }
+.startup-row {
+  flex: none;
+  width: 100%;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 150px 168px;
+  gap: 10px;
+  align-items: center;
+  padding: 9px 10px;
+  background: #fff;
+  border: 1px solid #efedf4;
+  border-radius: 8px;
+}
+.startup-row.disabled { background: #fbfafc; }
+.startup-main { min-width: 0; }
+.startup-name { display: flex; align-items: center; gap: 6px; min-width: 0; flex-wrap: wrap; }
+.startup-title {
+  font-size: 12px; font-weight: 600; color: #333; max-width: 100%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.startup-name .badge { flex: none; font-size: 9px; padding: 3px 6px; }
+.startup-extra {
+  margin-top: 2px; font-size: 10px; color: #9a96a6;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.startup-path {
+  margin-top: 2px; font-size: 10px; color: #a8a5b3;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.startup-source {
+  font-size: 10px; color: #7b7788;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.startup-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.startup-actions .btn { height: 26px; padding: 0 10px; font-size: 11px; }
+.badge.good { background: #eef6ef; color: #3f8a63; }
+.badge.sys { background: #eef1f8; color: #4a5b86; }
+.badge.on { background: #f1f4f1; color: #4f7a5f; }
+.badge.off { background: #f2f1f5; color: #8b8699; }
 
 /* 弹窗 */
 .modal {

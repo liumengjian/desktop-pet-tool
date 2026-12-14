@@ -321,7 +321,9 @@ fn calc_age(birth: &str) -> String {
     age.to_string()
 }
 
-fn chrono_like_now() -> (i32, i32, i32) {
+/// 系统当天日期（年, 月, 日）。按 UTC 时间戳拆解，不引入 chrono。
+/// 分房表也要用（表头里没有「期間」时按当天算年岁），所以开放给 crate 内其它模块。
+pub(crate) fn chrono_like_now() -> (i32, i32, i32) {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs())

@@ -301,7 +301,7 @@ fn set_lic(app: &AppHandle, info: Option<LicInfo>) {
 // HTTP
 // ------------------------------------------------------------------
 
-fn api_base(app: &AppHandle) -> String {
+pub(crate) fn api_base(app: &AppHandle) -> String {
     let cfg = app.state::<crate::AppState>();
     let base = cfg.config.lock().unwrap().api_base.clone();
     if base.is_empty() {

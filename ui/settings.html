@@ -3,152 +3,365 @@
 <head>
   <meta charset="UTF-8">
   <style>
+    :root {
+      --accent: #444444;
+      --accent-soft: rgba(68, 68, 68, 0.10);
+      --ink: #2f2f2f;
+      --ink-2: #6b6b6b;
+      --ink-3: #9a9a9a;
+      --line: #e8e8e8;
+      --card: #ffffff;
+      --page: #f5f5f5;
+      /* 预览球眼睛默认值（配置读回后被行内样式覆盖） */
+      --pv-e: #1a1a1a;
+    }
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body {
       font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
-      padding: 12px 24px;
-      background: #f7f6fa;
-      color: #333;
-      /* 高度由脚本量出来交给窗口，页面自身绝不再出现滚动条 */
-      overflow: hidden;
-    }
-    .field { margin-bottom: 18px; }
-    label { display: block; font-size: 12px; color: #888; margin-bottom: 6px; }
-    .path-row { display: flex; gap: 8px; }
-    .path-row input {
-      flex: 1;
-      height: 34px;
-      border: 1px solid #ddd;
-      border-radius: 6px;
-      padding: 0 10px;
-      font-size: 12px;
-      background: #fff;
-      outline: none;
-    }
-    .path-row button {
-      height: 34px;
-      padding: 0 14px;
-      border: none;
-      border-radius: 6px;
-      font-size: 12px;
-      cursor: pointer;
-      transition: background 0.2s;
-    }
-    .path-row button:hover { background: #c2c4c3; }
-    .checkbox-row {
-      display: flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 6px;
       font-size: 13px;
+      color: var(--ink);
+      background: var(--page);
+      padding: 12px 16px 0;
+      /* 正常情况下窗口高度由脚本按内容量出来，永远不会出现滚动条；
+         屏幕太矮被 settings_fit 截断时留一个无痕滚动兜底，避免按钮够不到。 */
+      overflow-x: hidden;
+      overflow-y: auto;
+      -webkit-font-smoothing: antialiased;
     }
-    .radio-row {
-      display: flex;
-      gap: 18px;
-      margin-top: 6px;
-      font-size: 13px;
+    body::-webkit-scrollbar { width: 0; height: 0; }
+
+    /* ===== 页头 ===== */
+    .hd { margin: 0 2px 10px; }
+    .hd h1 { font-size: 16px; font-weight: 600; letter-spacing: 0.2px; }
+    .hd p { font-size: 11.5px; color: var(--ink-3); margin-top: 4px; }
+
+    /* ===== 卡片 ===== */
+    .card {
+      background: var(--card);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 11px 13px 12px;
+      margin-bottom: 9px;
     }
-    .radio-item {
+    .card-hd {
       display: flex;
       align-items: center;
       gap: 6px;
-      cursor: pointer;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      margin-bottom: 9px;
     }
-    .radio-item input { cursor: pointer; }
-    .tip { font-size: 11px; color: #aaa; margin-top: 4px; }
-    .tips {
-      font-size: 12px;
-      margin-top: 24px;
+    .card-hd .dot {
+      width: 4px; height: 12px; border-radius: 2px;
+      background: var(--accent); flex: none;
+    }
+    .card-hd .link-btn {
+      margin-left: auto;
+      border: none; background: none; cursor: pointer;
+      font-size: 11.5px; color: var(--accent);
+      padding: 2px 4px; border-radius: 5px;
+    }
+    .card-hd .link-btn:hover { background: var(--accent-soft); }
+
+    /* 一行设置：左文案 + 右控件 */
+    .fld + .fld { margin-top: 10px; }
+    /* 一行式设置：文案在左、控件在右 */
+    .fld.inline {
+      display: flex; align-items: center; gap: 12px;
+    }
+    .fld.inline .fld-lb { margin-bottom: 0; }
+    .fld-lb {
+      display: flex; align-items: baseline; gap: 6px;
+      font-size: 12px; color: var(--ink-2); margin-bottom: 6px;
+    }
+    .fld-lb .val {
+      margin-left: auto; font-size: 11.5px; color: var(--ink-3);
+    }
+    .fld-lb .val b { color: var(--accent); font-weight: 600; font-size: 12.5px; }
+    .tip { font-size: 11px; color: var(--ink-3); margin-top: 4px; line-height: 1.45; }
+    .tip.err { color: #d64545; }
+
+    /* ===== 外观卡片：左控件右预览 ===== */
+    .look { display: flex; gap: 14px; align-items: flex-start; }
+    .look-ctrl { flex: 1; min-width: 0; }
+    .look-pv {
+      flex: none; width: 104px;
+      display: flex; flex-direction: column; align-items: center; gap: 7px;
+      padding: 8px 0 4px;
+      background: linear-gradient(180deg, #fbfbfb, #f4f4f4);
+      border: 1px dashed #e2e2e2;
+      border-radius: 10px;
+    }
+    .pv-lb { font-size: 10.5px; color: var(--ink-3); }
+    .pv-ball {
+      position: relative;
+      width: 64px; height: 64px;
+      border-radius: 50%;
+      filter: drop-shadow(0 5px 7px rgba(0, 0, 0, 0.15));
+      transition: width 0.16s ease, height 0.16s ease;
+    }
+    /* 预览球直接复用引擎的渐变定义（objectBoundingBox、cx 38% cy 32% r 75%），
+       保证「预览就是所见」，不靠肉眼调 CSS 近似 */
+    .pv-ball .pv-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+    .pv-ball .eye {
+      position: absolute; top: 44%; width: 12.5%; height: 17%;
+      border-radius: 50%; background: var(--pv-e);
+      transform: translateY(-50%);
+      transition: background 0.16s ease;
+    }
+    .pv-ball .eye.l { left: 30%; }
+    .pv-ball .eye.r { right: 30%; }
+
+    /* ===== 色块 ===== */
+    .sw-row { display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+    .sw {
+      position: relative;
+      width: 24px; height: 24px; flex: none;
+      border: none; padding: 0;
+      border-radius: 50%;
+      background: var(--c);
+      cursor: pointer;
+      box-shadow: inset 0 0 0 1px rgba(20, 15, 40, 0.10);
+      transition: transform 0.12s ease, box-shadow 0.12s ease;
+    }
+    .sw:hover { transform: scale(1.08); }
+    .sw.on {
+      box-shadow: 0 0 0 2px #fff, 0 0 0 4px var(--accent);
+    }
+    .sw-custom {
+      display: flex; align-items: center; justify-content: center;
+      background: #fff;
+      box-shadow: inset 0 0 0 1px #cfcbd8;
+      overflow: hidden;
+    }
+    .sw-custom input {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      opacity: 0; cursor: pointer; border: none; padding: 0;
+    }
+    .sw-custom::after {
+      content: '+';
+      color: #8a8696; font-size: 14px; line-height: 1;
+      pointer-events: none;
+    }
+    .sw-custom.on::after { color: rgba(0, 0, 0, 0.45); }
+
+    /* ===== 滑块 ===== */
+    input[type="range"] {
+      -webkit-appearance: none;
+      width: 100%; height: 18px; background: transparent; cursor: pointer;
+    }
+    input[type="range"]::-webkit-slider-runnable-track {
+      height: 4px; border-radius: 2px; background: #e4e4e4;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 15px; height: 15px; margin-top: -5.5px;
+      border-radius: 50%; background: #fff;
+      border: 3px solid var(--accent);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.22);
+    }
+
+    /* ===== 分段控件 ===== */
+    .seg {
+      display: inline-flex; padding: 3px; gap: 2px;
+      background: #f1f1f1; border-radius: 9px;
+    }
+    .seg button {
+      border: none; background: none; cursor: pointer;
+      font-family: inherit; font-size: 12px; color: var(--ink-2);
+      padding: 5px 14px; border-radius: 7px;
+      transition: background 0.14s ease, color 0.14s ease, box-shadow 0.14s ease;
+    }
+    .seg button:hover { color: var(--ink); }
+    .seg button.on {
+      background: #fff; color: var(--accent); font-weight: 600;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+    }
+
+    /* ===== 输入框 / 按钮 ===== */
+    .row { display: flex; gap: 8px; }
+    input[type="text"] {
+      flex: 1; min-width: 0;
+      height: 32px; padding: 0 10px;
+      border: 1px solid var(--line); border-radius: 8px;
+      font-family: inherit; font-size: 12px; color: var(--ink);
+      background: #fafafa; outline: none;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+    }
+    input[type="text"]:focus {
+      background: #fff; border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    input[type="text"].recording {
+      border-color: var(--accent); background: #fff;
+      box-shadow: 0 0 0 3px var(--accent-soft);
+    }
+    .btn {
+      height: 32px; padding: 0 14px; flex: none;
+      border: 1px solid var(--line); border-radius: 8px;
+      background: #fff; color: var(--ink-2);
+      font-family: inherit; font-size: 12px; cursor: pointer;
+      transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+    }
+    .btn:hover { background: #f2f2f2; color: var(--ink); border-color: #dcdcdc; }
+    .btn.ghost { border-color: transparent; background: #f1f1f1; }
+    .btn.ghost:hover { background: #e7e7e7; }
+
+    /* 开关 */
+    .sw-toggle { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; }
+    .sw-toggle input { position: absolute; opacity: 0; width: 0; height: 0; }
+    .sw-toggle .track {
+      position: relative; width: 34px; height: 20px; flex: none;
+      border-radius: 10px; background: #d8d8d8;
+      transition: background 0.16s ease;
+    }
+    .sw-toggle .track::after {
+      content: ''; position: absolute; top: 2px; left: 2px;
+      width: 16px; height: 16px; border-radius: 50%; background: #fff;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.24);
+      transition: transform 0.16s ease;
+    }
+    .sw-toggle input:checked + .track { background: var(--accent); }
+    .sw-toggle input:checked + .track::after { transform: translateX(14px); }
+    .sw-toggle .lb { font-size: 12.5px; color: var(--ink); }
+
+    /* ===== 底部操作条 ===== */
+    .contact {
+      font-size: 11px; color: var(--ink-3);
+      margin: 2px 2px 10px; line-height: 1.6;
     }
     .footer {
-      margin-top: 24px;
-      display: flex;
-      justify-content: flex-end;
-      gap: 10px;
+      display: flex; align-items: center; gap: 8px;
+      padding: 8px 0 12px;
     }
-    .footer button {
-      height: 34px;
-      padding: 0 18px;
-      border: none;
-      border-radius: 6px;
-      font-size: 13px;
-      cursor: pointer;
-      transition: background 0.2s;
+    .footer .spacer { flex: 1; }
+    .footer .btn { height: 34px; padding: 0 18px; font-size: 12.5px; }
+    .footer .btn.primary {
+      border-color: var(--accent); background: var(--accent); color: #fff;
+      font-weight: 600; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.18);
     }
-    .footer button:hover { background: #c2c4c3; }
-    .path-row input.recording {
-      border-color: #715ebd;
-      background: #fbfaff;
-      box-shadow: 0 0 0 2px rgba(113, 94, 189, 0.12);
-    }
-    .footer button:disabled {
-      opacity: 0.55;
-      cursor: not-allowed;
-    }
-    .tip.err { color: #d64545; }
+    .footer .btn.primary:hover { background: #2b2b2b; border-color: #2b2b2b; }
+    .footer .btn:disabled { opacity: 0.5; cursor: not-allowed; }
   </style>
 </head>
 <body>
-  <div class="field">
-    <label data-i18n="set.language">语言 / Language</label>
-    <div class="radio-row">
-      <label class="radio-item">
-        <input type="radio" name="lang" value="zh" id="langZh"> 中文
+  <div class="hd">
+    <h1 data-i18n="set.title">设置</h1>
+    <p data-i18n="set.subtitle">外观与行为都在这里调整，改完点「保存」生效。</p>
+  </div>
+
+  <!-- 悬浮球外观 -->
+  <div class="card">
+    <div class="card-hd">
+      <i class="dot"></i>
+      <span data-i18n="set.secAppearance">悬浮球外观</span>
+      <button class="link-btn" id="resetLook" data-i18n="set.resetAppearance">恢复默认</button>
+    </div>
+    <div class="look">
+      <div class="look-ctrl">
+        <div class="fld">
+          <div class="fld-lb"><span data-i18n="set.ballColor">主题色</span></div>
+          <div class="sw-row" id="swRow"></div>
+          <div class="tip" data-i18n="set.ballColorTip">球体与眼睛颜色会自动配深浅，选中即预览。</div>
+        </div>
+        <div class="fld">
+          <div class="fld-lb">
+            <span data-i18n="set.ballSize">大小</span>
+            <span class="val"><b id="sizeVal">64</b> px</span>
+          </div>
+          <input type="range" id="ballSizeRange" min="48" max="96" step="2">
+        </div>
+      </div>
+      <div class="look-pv">
+        <div class="pv-ball" id="pvBall">
+          <svg class="pv-svg" viewBox="0 0 100 100" aria-hidden="true">
+            <defs>
+              <radialGradient id="pvG" cx="38%" cy="32%" r="75%">
+                <stop id="pvSH" offset="0%" stop-color="#ffffff" stop-opacity="0" />
+                <stop id="pvSA" offset="0%" stop-color="#f3f0ea" />
+                <stop id="pvSB" offset="46%" stop-color="#f3f0ea" />
+                <stop id="pvSC" offset="100%" stop-color="#d8d4cc" />
+              </radialGradient>
+            </defs>
+            <circle cx="50" cy="50" r="50" fill="url(#pvG)" />
+          </svg>
+          <i class="eye l"></i><i class="eye r"></i>
+        </div>
+        <div class="pv-lb" data-i18n="set.previewLabel">预览</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 通用 -->
+  <div class="card">
+    <div class="card-hd">
+      <i class="dot"></i>
+      <span data-i18n="set.secGeneral">通用</span>
+    </div>
+    <div class="fld inline">
+      <span class="fld-lb" data-i18n="set.language">语言 / Language</span>
+      <div class="seg" id="segLang">
+        <button type="button" data-val="zh">中文</button>
+        <button type="button" data-val="en">English</button>
+      </div>
+    </div>
+    <div class="fld">
+      <div class="fld-lb"><span data-i18n="set.tempPath">临时文件存放路径</span></div>
+      <div class="row">
+        <input type="text" id="tempDir" readonly>
+        <button class="btn" id="browseBtn" data-i18n="common.browse">浏览</button>
+      </div>
+      <div class="tip" data-i18n="set.tempPathTip">生成的文件会先保存到这里，复制到剪贴板后可随时清理。</div>
+    </div>
+    <div class="fld">
+      <label class="sw-toggle">
+        <input type="checkbox" id="alwaysOnTop">
+        <span class="track"></span>
+        <span class="lb" data-i18n="set.alwaysOnTop">窗口始终置顶</span>
       </label>
-      <label class="radio-item">
-        <input type="radio" name="lang" value="en" id="langEn"> English
-      </label>
-    </div>
-    <div class="tip" data-i18n="set.langTip">点「保存」后生效，菜单与悬浮球气泡都会跟着换。</div>
-  </div>
-
-  <div class="field">
-    <label data-i18n="set.tempPath">临时文件存放路径</label>
-    <div class="path-row">
-      <input type="text" id="tempDir" readonly>
-      <button id="browseBtn" data-i18n="common.browse">浏览</button>
-    </div>
-    <div class="tip" data-i18n="set.tempPathTip">生成的文件会先保存到这里，复制到剪贴板后可随时清理。</div>
-  </div>
-
-  <div class="field">
-    <div class="checkbox-row">
-      <input type="checkbox" id="alwaysOnTop">
-      <label for="alwaysOnTop" style="margin:0;" data-i18n="set.alwaysOnTop">窗口始终置顶</label>
     </div>
   </div>
 
-  <div class="field">
-    <label data-i18n="set.hotkey">截屏快捷键</label>
-    <div class="path-row">
+  <!-- 截图快捷键 -->
+  <div class="card">
+    <div class="card-hd">
+      <i class="dot"></i>
+      <span data-i18n="set.secHotkey">截图快捷键</span>
+    </div>
+    <div class="row">
       <input type="text" id="hotkeyInput" readonly data-i18n-placeholder="set.hotkeyEmpty">
-      <button id="hotkeyBtn" data-i18n="set.hotkeyRecord">录制</button>
-      <button id="hotkeyClearBtn" data-i18n="set.hotkeyClear">清除</button>
+      <button class="btn" id="hotkeyBtn" data-i18n="set.hotkeyRecord">录制</button>
+      <button class="btn ghost" id="hotkeyClearBtn" data-i18n="set.hotkeyClear">清除</button>
     </div>
-    <div class="tip" data-i18n="set.hotkeyTip">点击「录制」后按下组合键（如 Ctrl+Shift+K）；留空表示不启用。</div>
+    <div class="tip" data-i18n="set.hotkeyTip">点「录制」（或点输入框）后依次按下要用的键，例如先按 C 再按 V 就得到 C+V；组合键要同时按下才能触发。录制完点「完成录制」，再点「保存」生效；也可直接点「保存」。留空表示不启用。</div>
     <div class="tip" id="hotkeyMsg" hidden></div>
   </div>
 
-  <div class="field">
-    <label data-i18n="set.closeTitle">点击悬浮球右上角关闭按钮时</label>
-    <div class="radio-row">
-      <label class="radio-item">
-        <input type="radio" name="closeAction" value="quit" id="closeQuit"> <span data-i18n="set.closeQuit">直接退出</span>
-      </label>
-      <label class="radio-item">
-        <input type="radio" name="closeAction" value="tray" id="closeTray"> <span data-i18n="set.closeTray">最小化到系统托盘</span>
-      </label>
+  <!-- 关闭行为 -->
+  <div class="card">
+    <div class="card-hd">
+      <i class="dot"></i>
+      <span data-i18n="set.secBehavior">关闭行为</span>
     </div>
-    <div class="tip" data-i18n="set.closeTip">最小化到托盘后，可从系统托盘图标点击恢复悬浮窗。</div>
+    <div class="fld">
+      <div class="fld-lb"><span data-i18n="set.closeTitle">点击悬浮球右上角关闭按钮时</span></div>
+      <div class="seg" id="segClose">
+        <button type="button" data-val="tray" data-i18n="set.closeTray">最小化到系统托盘</button>
+        <button type="button" data-val="quit" data-i18n="set.closeQuit">直接退出</button>
+      </div>
+      <div class="tip" data-i18n="set.closeTip">最小化到托盘后，可从系统托盘图标点击恢复悬浮窗。</div>
+    </div>
   </div>
 
-  <div class="tips" data-i18n="set.contact">
+  <div class="contact" data-i18n="set.contact">
     如遇到问题，请联系：18725926908（电话&微信）、liumengjianguge@gmail.com（邮箱）
   </div>
 
   <div class="footer">
-    <button class="btn-text" id="closeBtn" data-i18n="common.close">关闭</button>
-    <button class="btn-primary" id="saveBtn" data-i18n="common.save">保存</button>
+    <span class="spacer"></span>
+    <button class="btn" id="closeBtn" data-i18n="common.close">关闭</button>
+    <button class="btn primary" id="saveBtn" data-i18n="common.save">保存</button>
   </div>
 
   <script src="i18n.js"></script>
@@ -171,15 +384,142 @@
     const tempDirInput = document.getElementById('tempDir');
     const browseBtn = document.getElementById('browseBtn');
     const alwaysOnTop = document.getElementById('alwaysOnTop');
-    const closeQuit = document.getElementById('closeQuit');
-    const closeTray = document.getElementById('closeTray');
-    const langZh = document.getElementById('langZh');
-    const langEn = document.getElementById('langEn');
     const saveBtn = document.getElementById('saveBtn');
     const closeBtn = document.getElementById('closeBtn');
     const hotkeyInput = document.getElementById('hotkeyInput');
     const hotkeyBtn = document.getElementById('hotkeyBtn');
     const hotkeyClearBtn = document.getElementById('hotkeyClearBtn');
+    const hotkeyMsg = document.getElementById('hotkeyMsg');
+    const segLang = document.getElementById('segLang');
+    const segClose = document.getElementById('segClose');
+    const swRow = document.getElementById('swRow');
+    const ballSizeRange = document.getElementById('ballSizeRange');
+    const sizeVal = document.getElementById('sizeVal');
+    const pvBall = document.getElementById('pvBall');
+    const pvSH = document.getElementById('pvSH');
+    const pvSA = document.getElementById('pvSA');
+    const pvSB = document.getElementById('pvSB');
+    const pvSC = document.getElementById('pvSC');
+    const resetLook = document.getElementById('resetLook');
+
+    // ---- 悬浮球外观 ----
+    const BALL_PRESETS = ['#F3F0EA', '#FFFFFF', '#444444', '#6EE4DE', '#F18C34', '#2B2B31'];
+    const BALL_DEF_COLOR = BALL_PRESETS[0];
+    const BALL_MIN = 48;
+    const BALL_MAX = 96;
+    const BALL_DEF_SIZE = 64;
+
+    let ballColor = BALL_DEF_COLOR;
+    let ballSize = BALL_DEF_SIZE;
+
+    let state = { lang: 'zh', close: 'tray' };
+
+    // 体色 → 亮部 / 暗部（与引擎 shade() 同为「按比例推向白/黑」），预览用
+    function shade(hex, amt) {
+      const n = parseInt(hex.slice(1), 16);
+      const target = amt < 0 ? 0 : 255;
+      const a = Math.abs(amt);
+      const f = (v) => Math.round(v + (target - v) * a);
+      const r = f((n >> 16) & 255);
+      const g = f((n >> 8) & 255);
+      const b = f(n & 255);
+      return '#' + ((1 << 24) + (r << 16) + (g << 8) + b).toString(16).slice(1);
+    }
+
+    // 深色球配浅色眼睛，避免看不清
+    function eyeColorFor(hex) {
+      const n = parseInt(hex.slice(1), 16);
+      const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+      return (0.299 * r + 0.587 * g + 0.114 * b) / 255 < 0.45 ? '#FFFFFF' : '#1A1A1A';
+    }
+
+    function buildSwatches() {
+      swRow.innerHTML = '';
+      BALL_PRESETS.forEach((c) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'sw';
+        b.dataset.c = c;
+        b.style.setProperty('--c', c);
+        b.addEventListener('click', () => { ballColor = c; syncLook(); });
+        swRow.appendChild(b);
+      });
+      // 自定义：原生取色器藏在彩虹色块里
+      const wrap = document.createElement('label');
+      wrap.className = 'sw sw-custom';
+      wrap.id = 'swCustom';
+      wrap.title = window.I18N.t('set.customColor');
+      const input = document.createElement('input');
+      input.type = 'color';
+      input.value = BALL_DEF_COLOR;
+      input.addEventListener('input', () => {
+        ballColor = input.value.toUpperCase();
+        syncLook();
+      });
+      wrap.appendChild(input);
+      swRow.appendChild(wrap);
+    }
+
+    function syncLook() {
+      // 色块选中态
+      const isPreset = BALL_PRESETS.indexOf(ballColor) >= 0;
+      Array.prototype.forEach.call(swRow.querySelectorAll('.sw'), (el) => {
+        if (el.id === 'swCustom') {
+          el.classList.toggle('on', !isPreset);
+          // 没选预设时，色块直接显示当前自定义色，否则保留彩虹底提示可自选
+          el.style.background = isPreset ? '' : ballColor;
+          const inp = el.querySelector('input');
+          if (inp && !isPreset) inp.value = ballColor;
+        } else {
+          el.classList.toggle('on', el.dataset.c.toUpperCase() === ballColor);
+        }
+      });
+      // 预览球：色阶数量和取色规则跟 ball.js 的 setBodyColor 一模一样，
+      // 默认米白仍走原来的柔光（不起镜面色阶），换了颜色才加强明暗
+      const isDefaultColor = ballColor.toUpperCase() === BALL_DEF_COLOR.toUpperCase();
+      pvBall.style.width = ballSize + 'px';
+      pvBall.style.height = ballSize + 'px';
+      pvSH.setAttribute('stop-color', shade(ballColor, 0.62));
+      pvSH.setAttribute('stop-opacity', isDefaultColor ? '0' : '1');
+      pvSA.setAttribute('offset', isDefaultColor ? '0%' : '20%');
+      pvSA.setAttribute('stop-color', shade(ballColor, isDefaultColor ? 0.22 : 0.26));
+      pvSB.setAttribute('stop-color', ballColor);
+      pvSC.setAttribute('stop-color', shade(ballColor, isDefaultColor ? -0.12 : -0.22));
+      pvBall.style.setProperty('--pv-e', eyeColorFor(ballColor));
+      sizeVal.textContent = ballSize;
+      ballSizeRange.value = ballSize;
+    }
+
+    ballSizeRange.addEventListener('input', () => {
+      ballSize = Math.min(BALL_MAX, Math.max(BALL_MIN, Number(ballSizeRange.value) || BALL_DEF_SIZE));
+      syncLook();
+    });
+
+    resetLook.addEventListener('click', () => {
+      ballColor = BALL_DEF_COLOR;
+      ballSize = BALL_DEF_SIZE;
+      syncLook();
+    });
+
+    // ---- 分段控件 ----
+    function bindSeg(root, key) {
+      root.addEventListener('click', (e) => {
+        const btn = e.target.closest('button[data-val]');
+        if (!btn) return;
+        state[key] = btn.dataset.val;
+        syncSeg();
+      });
+    }
+    function syncSeg() {
+      Array.prototype.forEach.call(segLang.querySelectorAll('button'), (b) => {
+        b.classList.toggle('on', b.dataset.val === state.lang);
+      });
+      Array.prototype.forEach.call(segClose.querySelectorAll('button'), (b) => {
+        b.classList.toggle('on', b.dataset.val === state.close);
+      });
+    }
+    bindSeg(segLang, 'lang');
+    bindSeg(segClose, 'close');
 
     // ---- 快捷键录制 ----
     const MOD_ORDER = ['Ctrl', 'Shift', 'Alt', 'Win'];
@@ -203,8 +543,6 @@
       NumpadDivide: 'Num/',
       NumpadDecimal: 'Num.'
     };
-
-    const hotkeyMsg = document.getElementById('hotkeyMsg');
 
     let hotkeyCombo = [];      // 已确认的组合
     let recording = false;
@@ -399,11 +737,16 @@
     window.api.getConfig().then(cfg => {
       window.I18N.setLang(cfg.lang || 'zh');
       tempDirInput.value = cfg.tempDir;
-      alwaysOnTop.checked = cfg.alwaysOnTop;
-      if (cfg.closeToTray) closeTray.checked = true; else closeQuit.checked = true;
-      if (cfg.lang === 'en') langEn.checked = true; else langZh.checked = true;
+      alwaysOnTop.checked = !!cfg.alwaysOnTop;
+      state.lang = cfg.lang === 'en' ? 'en' : 'zh';
+      state.close = cfg.closeToTray ? 'tray' : 'quit';
+      ballColor = /^#[0-9a-f]{6}$/i.test(cfg.ballColor || '') ? cfg.ballColor.toUpperCase() : BALL_DEF_COLOR;
+      ballSize = Math.min(BALL_MAX, Math.max(BALL_MIN, Math.round(Number(cfg.ballSize) || BALL_DEF_SIZE)));
       hotkeyCombo = Array.isArray(cfg.noteHotkey) ? cfg.noteHotkey : [];
       recording = false;
+      syncSeg();
+      buildSwatches();
+      syncLook();
       setRecordingUI(false);
       // 文案落定后再量一次：英文/中文行数不同，高度的差异就在这里
       fitSettingsWindow();
@@ -434,11 +777,13 @@
     saveBtn.addEventListener('click', async () => {
       if (recording) await stopRecording(true); // 录制中就结束并保存
       await window.api.setConfig({
-        lang: langEn.checked ? 'en' : 'zh',
+        lang: state.lang,
         tempDir: tempDirInput.value,
         alwaysOnTop: alwaysOnTop.checked,
-        closeToTray: closeTray.checked,
-        noteHotkey: hotkeyCombo
+        closeToTray: state.close === 'tray',
+        noteHotkey: hotkeyCombo,
+        ballColor: ballColor,
+        ballSize: ballSize
       });
       window.api.closeSettings();
     });

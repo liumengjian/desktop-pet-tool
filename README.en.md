@@ -12,10 +12,11 @@ The installer is about **21 MB** (it uses the system WebView2, with no bundled b
 - **Off-white round ball**: drag it anywhere on the desktop, always on top, expressions rendered live by the emotion-ball engine (SVG + plain JS, zero dependencies)
 - **App icon**: a dark graphite rounded square, a cream floating ball and a pale lilac cleanup orbit, with no text. The same artwork ships as a multi-size ICO (16/24/32/48/64/128/256), a 512 px PNG and a 32 px tray image; the small sizes use slightly heavier facial features so the face remains readable at 16 px
 - **Left click**: wake up / dismiss the bubble that is currently open. **Left click no longer opens the input box**; the paste bubble is opened only from the right-click menu item "Copy documents"
-- **Right-click menu** (three tool sections plus the app section):
+- **Right-click menu** (three tool sections, today's todos, plus the app section):
   - System tools: **Junk cleanup** / **Large files** / **C: drive cleanup** / **Screen brightness**
-  - Daily tools: **Copy documents** / **Document tools** / **Remove watermark** / **Desktop note**
-  - Business tools: **Face matching** / **Image layout** / **Extract card info**
+  - Daily tools: **Copy documents** / **Document tools** / **File search** / **Remove watermark** / **Screenshot**
+  - Business tools: **Face match** / **Image layout** / **ID extraction** / **Extract files**
+  - Today's todos: a standalone top-level entry after the business tools (see section 14)
   - App: **Open temp folder** / **Clean temp folder** / **Launch at login** / **Settings** / **Quit**
   - Once you have opened any tool, left-clicking the ball reopens that tool
 - **Expressions** (32 emotion-ball faces, expression only — no mouth):
@@ -137,15 +138,16 @@ Right-click "Business tools" → "Extract card info", add **images / PDFs / Word
 - If the source long side is under 960 px, the image is upscaled (capped at 2×) before detection, so names/numbers/MRZ on small screenshots stay above the detection threshold; the upscaled image is also used for cropping, otherwise boxes mapped back to the original would be dropped by the small-size filter
 - PDFs are rendered page by page and docx files have their embedded images extracted; both feed the same OCR pipeline. Progress shows preparing / downloading models / recognising a file name / writing the table
 
-### 9. Desktop note
+### 9. Screenshot
 
-Right-click "Daily tools" → "Desktop note" (or press the shortcut you recorded in Settings) to dim the screen and start selecting:
+Right-click "Daily tools" → "Screenshot" (or press the shortcut you recorded in Settings) to dim the screen and start selecting:
 
 1. **Select**: drag out a region, move it by dragging, resize from the corners; double-click or Enter confirms, right-click / Esc cancels
 2. **Pin**: the captured region is pinned to the top of the desktop — borderless, no title bar, absent from the taskbar, at the same position and size as the selection — and **copied to the clipboard** at the same time, so Ctrl+V drops it into WeChat or a document
 3. **Interact**: drag the picture to move the note, drag an edge or corner to resize; hovering reveals a `×` at the top right that closes it (Esc works too)
 4. **Shortcut**: Settings → screenshot shortcut → click "Record" and press a chord (for example `Ctrl+Shift+K`); it applies globally once saved, and leaving it empty disables it. While recording, the background listener is paused so recording cannot trigger itself; unsupported or taken chords are reported immediately
-5. Capture uses Win32 GDI `BitBlt` through the existing windows crate (**no new screenshot dependency**); notes only live for the current session and **do not survive a restart**
+5. Capture uses Win32 GDI `BitBlt` through the existing windows crate (**no new screenshot dependency**); pinned shots only live for the current session and **do not survive a restart**
+6. This menu entry used to be called "Desktop note". Nothing else changed — it was always capture + pin — the label now simply matches what it does
 
 ### 10. Screen brightness
 
@@ -212,6 +214,40 @@ Once installed, the current user's Explorer context menu gains a **Shred file** 
 - Progress is throttled to 120 ms and can be cancelled at any time; the finish page reports freed bytes, terminated processes and items that could not be deleted
 - Menu text follows the UI language (`文件粉碎` / `Shred file` / `Shred folder`), the registry is rewritten and Explorer refreshed on language change, and the NSIS hook removes the keys on uninstall
 
+### 13. Today's todos (calendar + desktop panel)
+
+Right-click → **Today's todos** and the **bubble pops up next to the ball** (no separate window): a month calendar on top, the selected day's list below.
+
+1. **Calendar**: month view starting on Monday, every day is selectable. Days with todos carry a small dot, today is tinted blue, the selected day is filled blue; `‹` `›` move by month and clicking the month title jumps back to today
+2. **Day list**: tick an item to complete it, `×` deletes it, and the input at the bottom adds a new one on Enter. **Any day before today is read-only** — no adding, no ticking, no deleting; the check circles and delete buttons are disabled, the add row collapses, the bubble says "Past days are view-only", and the server rejects those writes again
+3. **Plan ahead**: just pick a future day and write the todos there; they become that day's list when the day arrives
+4. **Float on desktop**: the switch at the top right pins a **frosted-glass panel to the top-right corner** (always on top, off the taskbar, draggable) showing **today's** todos only. Each row can be ticked: completed rows get a **filled blue check plus grey strikethrough**, unfinished rows keep an empty circle and normal text. The panel height follows the number of items and scrolls internally when long
+5. **Rollover**: while floating, a background thread compares the local date every 20 seconds, so after midnight (or after waking from sleep) the panel swaps to the new day's todos by itself
+6. Data lives on the server (below); the device **must be activated**, and a different activation code means a different todo list
+
+**Data and identity**: the client never touches the database. Everything goes through the self-hosted `dpt-server` under `/api/todo/*` (`list` / `add` / `update` / `delete`) with the **local activation code** as the identity — that code already means "one machine, one person", so no user table was added. The server gains one `todo_items` table (`code + day + content + done + sort`), capped at 100 items per day; records with `day < CURDATE()` are always refused, seconding the read-only state in the UI.
+
+**How the glass is done**: with a transparent window, CSS `backdrop-filter` can only blur the window's own content, never the desktop behind it — so the panel calls the undocumented Win32 `SetWindowCompositionAttribute` to let the system compositor apply acrylic (falling back to blur), then lays a very thin milky CSS tint on top and asks DWM for rounded corners on Windows 11.
+
+### 15. Extract files
+
+Right-click "Business tools → Extract files": a bubble collects every file from several folders, at any depth, and packs them flat into **`文件提取结果.zip`**, always in the temp folder:
+
+1. **Sources**: "Choose folders" opens the system picker with multi-select (`Ctrl` / `Shift` or a mouse box); rows can be removed one by one
+2. **Type filter** (optional): `jpg,png,pdf` keeps only those extensions; leave empty for everything
+3. **Move mode** (optional): off by default; with "Move (delete originals)" the sources are deleted only **after the archive is fully written**, so a failed pack never loses files
+4. Press "Extract" → first an indeterminate "Scanning folders… N files found", then a percentage plus the current file name
+
+Traversal and packing rules:
+
+- **Breadth-first to the bottom**: each selected folder goes into a queue, subfolders are enqueued as they are read, until no level is left; files are written in discovery order, up to 200,000 per run
+- **Flat inside the archive**: the original hierarchy is not kept (`A\B\E.pdf` and `A\D.docx` both sit at the archive root)
+- **No overwriting inside**: if the batch already used the name it becomes `report (2).pdf`; the result page reports how many were renamed
+- **No clobbering old output**: if `文件提取结果.zip` already exists, this run produces `文件提取结果 (2).zip` instead
+- **Safety**: symlinks / junctions are never followed; cancelling or failing deletes the half-written archive
+
+The result page shows the folder count scanned, files packed with the archive size, and renamed / skipped / failed counts (up to 4 failures listed); "Open temp folder" jumps straight to the archive.
+
 ## Supported formats and conversion matrix
 
 | Input | Can convert to | Compressible |
@@ -241,7 +277,7 @@ The UI is available in **Chinese (default)** and **English**:
 
 - Switch it in **Settings → Language / 语言**; the change applies immediately and is saved without pressing Save
 - The whole main-process side follows: right-click menu, tray menu, system dialog titles, document job prompts, the Explorer **Shred file** label
-- The front end follows too: paste bubble, document bubble, file-search bubble, face-matching bubble, watermark bubble, image-layout bubble, card-extraction bubble, brightness bubble, desktop note bubble and screenshot overlay, shred bubble, result rows, settings page
+- The front end follows too: paste bubble, document bubble, file-search bubble, face-matching bubble, watermark bubble, image-layout bubble, card-extraction bubble, file-extraction bubble, brightness bubble, desktop note bubble and screenshot overlay, shred bubble, result rows, settings page
 - The choice is stored in `config.json` as `lang` (`zh` | `en`); old config files without the field fall back to Chinese
 
 ## Usage
@@ -257,6 +293,8 @@ The UI is available in **Chinese (default)** and **English**:
 9. **To pin a screenshot on the desktop**: right-click → "Daily tools" → "Desktop note" → drag a region → double-click to confirm; the shot is pinned on top and copied to the clipboard. Record the shortcut in Settings to capture with one chord afterwards
 10. **To adjust brightness / colour temperature**: right-click → "System tools" → "Screen brightness" → pick a display → drag the sliders or hit a preset
 11. **To free disk space**: right-click → "System tools" → "Junk cleanup" / "C: drive cleanup" / "Large files" → scan, tick, confirm; the C: tab also shows what occupies the drive, cleans app caches by age bucket, and can migrate apps to another disk
+12. **To keep a todo list**: right-click → "Today's todos" → pick a day on the calendar (future days included) → add items with Enter → turn on "Float on desktop" at the top right to pin a frosted-glass panel in the top-right corner and tick today's items there
+13. **To gather files together**: right-click → "Business tools" → "Extract files" → choose one or more folders → optionally type extensions → Extract; every file at every depth is flattened into `文件提取结果.zip` in the temp folder
 
 ## Requirements
 
@@ -315,7 +353,9 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 | `ui\renderer.js` | Interaction logic (clicks/drag/expressions/downloads/document bubble state machine) |
 | `ui\i18n.js` | Chinese/English dictionary, `t()` with placeholders, `data-i18n` static text application |
 | `ui\settings.html` | Settings window (540 px wide; language, temp folder, always on top, close action, screenshot-shortcut recorder) |
-| `ui\note.html` | Desktop note window: the pinned screenshot, drag to move, eight-way corner/edge resize, hover-only close button |
+| `ui\note.html` | Screenshot window: the pinned screenshot, drag to move, eight-way corner/edge resize, hover-only close button |
+| `ui\index.html` | Main window: also hosts the today's-todos bubble (month calendar, day list with add/delete/tick, read-only past days, floating switch) |
+| `ui\todofloat.html` | Desktop todo panel: frosted glass, tick today's items, distinct done style, auto height |
 | `ui\snip.html` | Screenshot selection overlay: drag to draw, move/resize, double-click or Enter to confirm, right-click or Esc to exit |
 | `ui\cleanup.html` `ui\cleanup.css` `ui\cleanup.js` | Disk cleanup window: junk / large files / C: cleanup tabs |
 | `src-tauri\src\cleanup\mod.rs` | Cleanup entry: task state, `cleanup-progress` events, disk/permission/path helpers, PowerShell `-EncodedCommand` runner, all cleanup commands |
@@ -338,9 +378,11 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 | `src-tauri\src\filesearch\mod.rs` | File-search job: drive / share enumeration, background scan threads, `fs-batch` / `fs-progress` / `fs-done` events, reveal and open |
 | `src-tauri\src\filesearch\engine.rs` | File-search pure logic: keyword scoring, share-path normalization, skipped folders and depth-first walk (no tauri dependency, testable on its own) |
 | `src-tauri\src\album\mod.rs` | Image layout: path validation, A4 grid docx assembly (absolutely positioned images, proportional scaling, automatic paging, grid-capacity unit tests), `album-progress` events |
+| `src-tauri\src\extract\mod.rs` | File extraction: breadth-first walk over several folders, flat entries written into `文件提取结果.zip`, duplicate renaming, move mode deletes sources only after the archive is written, `ex-progress` / `ex-done` events |
 | `src-tauri\src\idcard\mod.rs` | Card extraction job: file validation, sidecar launch, per-line progress, seven-column Excel via `rows_to_xlsx`, `idcard-progress` events |
 | `src-tauri\src\idcard\models.rs` | OCR model delivery: det/rec/dictionary manifest verification, unpack into `idcard\v1`, onnxruntime reused from `face\v1\deps` |
-| `src-tauri\src\note\mod.rs` | Desktop note: GDI capture, pinned window (borderless, always on top, off the taskbar), clipboard image (PNG + BMP), resize and close |
+| `src-tauri\src\note\mod.rs` | Screenshot: GDI capture, pinned window (borderless, always on top, off the taskbar), clipboard image (PNG + BMP), resize and close |
+| `src-tauri\src\todo\mod.rs` | Today's todos: `/api/todo/*` calls with the activation code, the menu only emits `todo-open` (no window is built), the acrylic floating panel (plus DWM rounded corners), the 20-second midnight watcher and the events shared by bubble and panel |
 | `src-tauri\src\note\hotkey.rs` | Shortcut parsing and press-edge detection: chord normalisation, capture-time suppression, dual VK handling for Win |
 | `src-tauri\src\display\mod.rs` | Brightness / colour temperature: DDC/CI backlight and gamma software dimming paths, display enumeration, per-device persistence |
 | `src-tauri\src\single.rs` | Single-instance mutex + named-pipe IPC: merges the processes Explorer starts for a multi-selection into one ball; `--fetch-pdf-deps` / `--elevated` are exempt |
@@ -386,14 +428,17 @@ It covers images / Office / PDF / structured conversion / legacy `.doc` text ext
 - Watermark removal infers from the marked region: pixels hidden under the watermark cannot be recreated from nothing, so large occlusions, violent texture changes or a watermark over a busy pattern may make the un-blending unreliable, fall back to inpainting and leave faint traces; the selection must cover the whole watermark (including the translucent backplate) or the uncovered part is left untouched; the CPU model takes tens of seconds on first load
 - Image layout uses a fixed R×C grid per page, so tall images leave whitespace (scaled proportionally, never cropped); v1 adds no image captions, headers/footers or table borders
 - Card extraction depends on a sharp, flat capture: glare, bent corners, photocopies, handwriting or documents outside the seven types tend to lose fields; when a passport MRZ is covered it must fall back to the printed name line and may still contain a typo, so spot-check the sheet after import
-- Desktop notes only live for the current session: quitting the app discards them (nothing is persisted or restored). With an empty shortcut nothing is registered, so use a chord such as `Ctrl+Shift+K`
+- Pinned screenshots (formerly "Desktop note") only live for the current session: quitting the app discards them (nothing is persisted or restored). With an empty shortcut nothing is registered, so use a chord such as `Ctrl+Shift+K`
+- Today's todos needs the updated `dpt-server`: until the server runs a build with `/api/todo/*` the bubble reports a bad server response, and an unactivated device cannot use it at all (the same gate as translation). "Before today is read-only" is judged by the server's local date, so a server outside UTC+8 may flip that boundary a few hours early or late
 - Screen brightness: only monitors with DDC/CI (usually external ones) can really change their backlight; the rest use software dimming (darker only). With HDR enabled the driver ignores gamma changes. Colour temperature spans 4600K–6500K
 - Old-driver enumeration depends on `pnputil`: a standard user only sees a "requires administrator" note
 - Shredding overwrites in software: SSD TRIM / wear levelling, cloud-sync version history and filesystem leftovers cannot be fully erased by any app. Files that cannot be deleted at all (mostly those needing administrator rights) are only scheduled for deletion on the next restart and stay in place until then
 - App migration can fail for apps with services, drivers or self-updaters, and some apps refuse to start after their path changes. Quit the app before migrating
 - C: analysis walks every file and can take minutes on a full or mechanical drive; it is cancellable. Only first-level folders are aggregated (`Users\<user>` goes one level deeper), and you can drill down for more
 - DISM component cleanup can take 5–30 minutes; keep the window open
+- File extraction never follows symlinks / junctions; the result is always `文件提取结果.zip` in the temp folder (a numeric suffix avoids clobbering an older one); duplicate names inside are renamed, never overwritten; one run handles at most 200,000 files; move mode deletes sources only after the archive is written
 
 ## Config file
 
-`%APPDATA%\com.desktop-pet-tool.float\config.json` — stores the temp folder path, always-on-top, autostart, close behaviour, language (`lang`), the image-layout grid and direction (`albumCols` / `albumRows` / `albumDir`), the desktop-note shortcut (`noteHotkey`, an empty array disables it) and per-display brightness / colour temperature (`screenLevels`, keyed by device names such as `\\.\DISPLAY1`). The folder keeps the identifier `com.desktop-pet-tool.float` and does not change with the `dpt` display name.
+`%APPDATA%\com.desktop-pet-tool.float\config.json` — stores the temp folder path, always-on-top, autostart, close behaviour, language (`lang`), the image-layout grid and direction (`albumCols` / `albumRows` / `albumDir`), the screenshot shortcut (`noteHotkey`, an empty array disables it), whether today's todos float on the desktop (`todoFloat`, boolean) and per-display brightness / colour temperature (`screenLevels`, keyed by device names such as `\\.\DISPLAY1`). The folder keeps the identifier `com.desktop-pet-tool.float` and does not change with the `dpt` display name.
+

@@ -194,11 +194,186 @@ pub(crate) fn parse_csv(content: &str) -> Vec<Vec<String>> {
     rows
 }
 
-fn sheet_xml(rows: &[Vec<String>], force_text: bool) -> String {
+/// 带样式的表格写出参数。
+#[derive(Clone)]
+pub struct GridOpts {
+    /// 每列字符宽，按列序消费
+    pub widths: Vec<f64>,
+    /// 前 N 行（表头 + 数据）加细边框；首行加粗居中
+    pub table_rows: usize,
+    /// 数据行（不含表头）的行高 pt，0 表示用 Excel 默认高度
+    pub body_height: f64,
+    /// 表尾合并单元格：(0 基行号, 0 基起始列, 行高 pt)。
+    /// 合并到最后一列，左上对齐并自动换行，多行文字靠 \n 分隔。
+    pub footer_merge: Option<(usize, usize, f64)>,
+}
+
+impl Default for GridOpts {
+    fn default() -> Self {
+        Self {
+            widths: Vec::new(),
+            table_rows: 0,
+            body_height: 0.0,
+            footer_merge: None,
+        }
+    }
+}
+
+/// 单元格样式索引，与 styles.xml 里的 cellXfs 顺序一一对应。
+const ST_PLAIN: usize = 0;
+const ST_HEADER: usize = 1;
+const ST_BODY: usize = 2;
+const ST_WRAP: usize = 3;
+
+fn styles_xml() -> &'static str {
+    "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+     <styleSheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">\
+     <fonts count=\"2\">\
+     <font><sz val=\"11\"/><name val=\"宋体\"/><charset val=\"134\"/></font>\
+     <font><b/><sz val=\"11\"/><name val=\"宋体\"/><charset val=\"134\"/></font>\
+     </fonts>\
+     <fills count=\"2\"><fill><patternFill patternType=\"none\"/></fill>\
+     <fill><patternFill patternType=\"gray125\"/></fill></fills>\
+     <borders count=\"2\">\
+     <border><left/><right/><top/><bottom/><diagonal/></border>\
+     <border><left style=\"thin\"/><right style=\"thin\"/><top style=\"thin\"/><bottom style=\"thin\"/><diagonal/></border>\
+     </borders>\
+     <cellStyleXfs count=\"1\"><xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\"/></cellStyleXfs>\
+     <cellXfs count=\"4\">\
+     <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"0\" xfId=\"0\"/>\
+     <xf numFmtId=\"0\" fontId=\"1\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyFont=\"1\" applyBorder=\"1\" applyAlignment=\"1\">\
+     <alignment horizontal=\"center\" vertical=\"center\"/></xf>\
+     <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\">\
+     <alignment vertical=\"center\"/></xf>\
+     <xf numFmtId=\"0\" fontId=\"0\" fillId=\"0\" borderId=\"1\" xfId=\"0\" applyBorder=\"1\" applyAlignment=\"1\">\
+     <alignment horizontal=\"center\" vertical=\"center\" wrapText=\"1\"/></xf>\
+     </cellXfs>\
+     <cellStyles count=\"1\"><cellStyle name=\"常规\" xfId=\"0\" builtinId=\"0\"/></cellStyles>\
+     </styleSheet>"
+}
+
+/// 供 grid 写表用：把二维表 + 边框 + 合并区 + 行高拼成 worksheet XML。
+fn sheet_xml_grid(rows: &[Vec<String>], opts: &GridOpts) -> String {
+    let ncols = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+    let footer = opts.footer_merge;
+
     let mut sheet = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
-         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
+         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
     );
+    if !opts.widths.is_empty() {
+        sheet.push_str("<cols>");
+        for (i, w) in opts.widths.iter().enumerate() {
+            sheet.push_str(&format!(
+                "<col min=\"{}\" max=\"{}\" width=\"{:.1}\" customWidth=\"1\"/>",
+                i + 1,
+                i + 1,
+                w
+            ));
+        }
+        sheet.push_str("</cols>");
+    }
+    sheet.push_str("<sheetData>");
+
+    for (r, row) in rows.iter().enumerate() {
+        let in_table = r < opts.table_rows;
+        let is_footer = matches!(footer, Some((fr, _, _)) if fr == r);
+        let mut row_xml = format!("<row r=\"{}\"", r + 1);
+        if in_table && r > 0 && opts.body_height > 0.0 {
+            row_xml.push_str(&format!(
+                " ht=\"{:.1}\" customHeight=\"1\"",
+                opts.body_height
+            ));
+        }
+        if let Some((fr, _, height)) = footer {
+            if fr == r {
+                row_xml.push_str(&format!(" ht=\"{:.1}\" customHeight=\"1\"", height));
+            }
+        }
+        row_xml.push('>');
+
+        for c in 0..ncols {
+            let value = row.get(c).map(|s| s.as_str()).unwrap_or("");
+            let style = if is_footer && matches!(footer, Some((_, sc, _)) if c >= sc) {
+                ST_WRAP
+            } else if in_table {
+                if r == 0 {
+                    ST_HEADER
+                } else {
+                    ST_BODY
+                }
+            } else {
+                ST_PLAIN
+            };
+            if value.is_empty() {
+                // 有样式的空格子也要写出来，否则边框和合并区会缺块
+                if style != ST_PLAIN {
+                    row_xml.push_str(&format!(
+                        "<c r=\"{}{}\" s=\"{}\"/>",
+                        column_name(c),
+                        r + 1,
+                        style
+                    ));
+                }
+                continue;
+            }
+            let reference = format!("{}{}", column_name(c), r + 1);
+            let style_attr = if style == ST_PLAIN {
+                String::new()
+            } else {
+                format!(" s=\"{}\"", style)
+            };
+            row_xml.push_str(&format!(
+                "<c r=\"{}\"{} t=\"inlineStr\"><is><t xml:space=\"preserve\">{}</t></is></c>",
+                reference,
+                style_attr,
+                escape_xml(value)
+            ));
+        }
+        row_xml.push_str("</row>");
+        sheet.push_str(&row_xml);
+    }
+    sheet.push_str("</sheetData>");
+
+    if let Some((r, sc, _)) = footer {
+        if ncols > sc {
+            sheet.push_str(&format!(
+                "<mergeCells count=\"1\"><mergeCell ref=\"{}{}:{}{}\"/></mergeCells>",
+                column_name(sc),
+                r + 1,
+                column_name(ncols - 1),
+                r + 1
+            ));
+        }
+    }
+    sheet.push_str("</worksheet>");
+    sheet
+}
+
+fn sheet_xml(rows: &[Vec<String>], force_text: bool) -> String {
+    sheet_xml_sized(rows, force_text, &[])
+}
+
+/// 与 `sheet_xml` 相同，额外写入列宽（Excel 的 <cols>，单位是字符宽）。
+/// 宽度数组按列序消费，缺省列保持 Excel 默认宽度。
+fn sheet_xml_sized(rows: &[Vec<String>], force_text: bool, widths: &[f64]) -> String {
+    let mut sheet = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+         <worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">",
+    );
+    if !widths.is_empty() {
+        sheet.push_str("<cols>");
+        for (i, w) in widths.iter().enumerate() {
+            sheet.push_str(&format!(
+                "<col min=\"{}\" max=\"{}\" width=\"{:.1}\" customWidth=\"1\"/>",
+                i + 1,
+                i + 1,
+                w
+            ));
+        }
+        sheet.push_str("</cols>");
+    }
+    sheet.push_str("<sheetData>");
     for (row_index, row) in rows.iter().enumerate() {
         sheet.push_str(&format!("<row r=\"{}\">", row_index + 1));
         for (col_index, value) in row.iter().enumerate() {
@@ -227,6 +402,33 @@ fn sheet_xml(rows: &[Vec<String>], force_text: bool) -> String {
 
 /// 二维字符串表 → 单表 XLSX
 pub fn rows_to_xlsx(rows: &[Vec<String>], sheet_name: &str, dst: &Path) -> Result<(), String> {
+    rows_to_xlsx_sized(rows, sheet_name, dst, &[])
+}
+
+/// 二维字符串表 → 单表 XLSX，并可指定每列宽度（字符宽；缺省列用 Excel 默认宽度）。
+/// 宽度只影响观感，内容仍全部按文本写入。
+pub fn rows_to_xlsx_sized(
+    rows: &[Vec<String>],
+    sheet_name: &str,
+    dst: &Path,
+    _widths: &[f64],
+) -> Result<(), String> {
+    let opts = GridOpts {
+        widths: _widths.to_vec(),
+        ..Default::default()
+    };
+    rows_to_xlsx_grid(rows, sheet_name, dst, &opts)
+}
+
+/// 二维字符串表 → 单表 XLSX，带边框、合并单元格与行高。
+/// 表格主体（前 `opts.table_rows` 行）全部加细边框、首行加粗居中；
+/// `opts.footer_merge` 指定一行合并成一个跨列单元格，用于表尾的多行说明。
+pub fn rows_to_xlsx_grid(
+    rows: &[Vec<String>],
+    sheet_name: &str,
+    dst: &Path,
+    opts: &GridOpts,
+) -> Result<(), String> {
     if rows.is_empty() {
         return Err("没有可写入的内容".to_string());
     }
@@ -236,6 +438,7 @@ pub fn rows_to_xlsx(rows: &[Vec<String>], sheet_name: &str, dst: &Path) -> Resul
          <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
          <Override PartName=\"/xl/workbook.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml\"/>\
          <Override PartName=\"/xl/worksheets/sheet1.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml\"/>\
+         <Override PartName=\"/xl/styles.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml\"/>\
          </Types>";
 
     let rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
@@ -254,6 +457,7 @@ pub fn rows_to_xlsx(rows: &[Vec<String>], sheet_name: &str, dst: &Path) -> Resul
     let workbook_rels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
          <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet\" Target=\"worksheets/sheet1.xml\"/>\
+         <Relationship Id=\"rId2\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles\" Target=\"styles.xml\"/>\
          </Relationships>";
 
     write_zip(
@@ -275,8 +479,12 @@ pub fn rows_to_xlsx(rows: &[Vec<String>], sheet_name: &str, dst: &Path) -> Resul
                 data: workbook_rels.as_bytes().to_vec(),
             },
             OutEntry {
+                name: "xl/styles.xml".to_string(),
+                data: styles_xml().as_bytes().to_vec(),
+            },
+            OutEntry {
                 name: "xl/worksheets/sheet1.xml".to_string(),
-                data: sheet_xml(rows, true).into_bytes(),
+                data: sheet_xml_grid(rows, opts).into_bytes(),
             },
         ],
         dst,

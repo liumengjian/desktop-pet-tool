@@ -5,7 +5,10 @@ window.api = {
   getConfig: () => window.__TAURI__.core.invoke('config_get'),
   setConfig: (cfg) => window.__TAURI__.core.invoke('config_set', { newCfg: cfg }),
   pickTempDir: () => window.__TAURI__.core.invoke('config_pick_temp_dir'),
-  openContextMenu: () => window.__TAURI__.core.invoke('open_context_menu'),
+  // 右键悬浮球：先取菜单模型（条目 / 文案 / 勾选状态由主进程按当前语言与授权状态给），
+  // 再按 id 回调执行。菜单本身在前端自绘，不再用 Windows 原生菜单。
+  menuModel: () => window.__TAURI__.core.invoke('context_menu_model'),
+  menuAction: (id) => window.__TAURI__.core.invoke('context_menu_action', { id }),
   // 打开上次右键用过的工具；没有记录时返回 false（前端据此回落到收起气泡）
   openLastTool: () => window.__TAURI__.core.invoke('open_last_tool'),
   // 主进程要求「输入激活码」时也会走这个事件，payload.mode 区分用途
@@ -20,17 +23,17 @@ window.api = {
   openLicense: () => window.__TAURI__.core.invoke('license_open'),
   onToast: (cb) => window.__TAURI__.event.listen('float-toast', (e) => cb(e.payload)),
   notifyBlur: () => window.__TAURI__.core.invoke('notify_blur'),
-  // 连同当前 innerWidth 一起上报：后端用它和窗口物理宽度反推
-  // 「1 CSS 像素 = N 物理像素」，系统缩放/页面缩放时裁剪区域才不会算小
-  resizeWindow: (w, h) => window.__TAURI__.core.invoke('window_resize', {
-    w, h, cssW: window.innerWidth,
+  // 上报「屏幕上有东西」的形状（球、气泡、菜单…）。后端直接拿它当窗口可见区域：
+  // 形状以外既不绘制也不接收鼠标，透明留白就不会再挡住下面的程序。
+  // 同一个 invoke 一条通路，不用再单独改窗口尺寸。
+  setHitShapes: (shapes, cssW) => window.__TAURI__.core.invoke('window_shapes', {
+    shapes, cssW,
   }),
   startDrag: () => window.__TAURI__.core.invoke('drag_start'),
   stopDrag: () => window.__TAURI__.core.invoke('drag_end'),
   requestClose: () => window.__TAURI__.core.invoke('request_close'),
   onGlobalMouse: (cb) => window.__TAURI__.event.listen('mouse-global', (e) => cb(e.payload)),
-  onOutsideClick: (cb) => window.__TAURI__.event.listen('mouse-outside-click', () => cb()),
-  onBallHoverClear: (cb) => window.__TAURI__.event.listen('ball-hover-clear', () => cb())
+  onOutsideClick: (cb) => window.__TAURI__.event.listen('mouse-outside-click', () => cb())
 };
 
 const btn = document.getElementById('floatButton');
@@ -76,9 +79,16 @@ function setBallHovered(on) {
   if (ballHovered === on) return;
   ballHovered = on;
   btn.classList.toggle('hovered', on);
+  // 关闭按钮只在 hover 时出现，可点区域跟着变
+  syncHitShapes();
+  // × 是 opacity 0.15s 淡出的，这期间它还在画、但 hover 已经结束。
+  // 等淡出播完再收一次区域，否则边缘会被裁掉一条硬边（看着像锯齿）。
+  if (!on) setTimeout(syncHitShapes, 200);
 }
 
 function updateBallHover(mx, my, wx, wy) {
+  // 右键菜单展开期间不做悬浮判定：菜单可能盖住球，此时不该再冒关闭按钮
+  if (ctxOpen) { setBallHovered(false); return; }
   const dpr = window.devicePixelRatio || 1;
   const x = (mx - wx) / dpr;
   const y = (my - wy) / dpr;
@@ -91,11 +101,40 @@ function updateBallHover(mx, my, wx, wy) {
   setBallHovered(inBall || inClose);
 }
 
+// 今日待办的状态：刻意声明在文件靠前的位置。下面的悬浮判定、点击收起、全局鼠标轮询
+// 都会读 todo.open，声明晚了会踩到暂时性死区（TDZ）把整个脚本打断。
+// 具体逻辑在文件末尾，数据全在服务端。
+function todoYmd(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
+
+const todo = {
+  open: false,
+  loading: false,
+  reqSeq: 0,
+  day: todoYmd(new Date()),                 // 当前选中的日子
+  month: todoYmd(new Date()).slice(0, 7),   // 当前显示的月份 YYYY-MM
+  today: todoYmd(new Date()),
+  items: [],                                // 本月全部待办（日历圆点与当日清单都从这份数据取）
+  float: false,
+  err: '',
+  lastH: 0,
+  picked: false,                            // 用户手动选过日子/翻过月：关掉再开要保持住
+};
+
 // 任一工具气泡 / 输入气泡处于展开状态时，悬浮球不再显示拖拽抓手光标，
 // 恢复系统默认箭头（抓手只在没有打开菜单、可直接拖动小球时出现）。
 function anyPanelOpen() {
-  return expanded || docs.open || face.open || album.open || idcard.open
-    || wm.open || fs.open || shred.open || disp.open;
+  return expanded || docs.open || face.open || album.open || idcard.open || rail.open || room.open
+    || wm.open || fs.open || shred.open || disp.open || trState.open || todo.open;
+}
+
+// 提示气泡（「临时文件夹已清理」「已复制」这类一行提示）和面板共用同一块可见区域。
+// 判断「区域能不能收回球大小」时必须把它也算上：气泡还挂在屏上，区域先缩回去，
+// 气泡顶部就会被裁剪矩形切掉一半（菜单里点「清理临时文件夹」最容易撞上这个时机）。
+function msgBubbleOpen() {
+  return !msgBubble.classList.contains('hidden');
 }
 
 function syncPanelCursor() {
@@ -106,6 +145,9 @@ function syncPanelCursor() {
 // 「点到球外面」，从而收起文档气泡。这两个标记用来在这类操作期间屏蔽该判定。
 let docsPickerOpen = false;
 let docsSuppressUntil = 0;
+// 翻译的「选择文档」同样会打开系统选择框，期间不能把翻译气泡当成「点空白」收掉
+let trPickerOpen = false;
+let trSuppressUntil = 0;
 
 // ===== 消息提示气泡（清理完成、复制成功等，对话冒泡样式） =====
 let msgTimer = null;
@@ -126,6 +168,10 @@ async function showMsg(msg, duration = 2200) {
   }
   clearTimeout(msgTimer);
   msgBubble.textContent = text;
+  // 提前摘掉 display:none：入场动画仍等窗口尺寸落屏后在下一帧才播（此时 opacity 为 0，
+  // 看不见），但「气泡已经在屏上」这件事从此可被 msgBubbleOpen() 读到，
+  // 避免其它组件（如右键菜单淡出）卡在这一帧里把可见区域缩回球大小、把气泡切掉一半。
+  msgBubble.classList.remove('hidden');
   // 同一时刻只留一个气泡：文档面板开着时先让它退场，消息结束后再原样放回。
   // 三者共用 bottom:100px / right:22px，且窗口尺寸各按自己那套给（224 / 320 / 224 宽），
   // 直接叠着显示就会互相压住、外层还被裁窄。
@@ -139,7 +185,7 @@ async function showMsg(msg, duration = 2200) {
   }
   const box = measureMsg(text);
   // 区域始终右锚定：气泡右边距 22，宽度跟着文字走，球的位置不受影响。
-  await resizeNow(Math.max(COLLAPSED_SIZE[0], box.width + 44), Math.round(box.height + 112));
+  await resizeNow(Math.max(COLLAPSED_SIZE[0], box.width + 44), Math.round(box.height + ballArea()));
   // 等窗口尺寸真正落屏后再播放入场，避免气泡在窗口仍处于收缩尺寸时开始淡入而被裁切
   requestAnimationFrame(() => bubbleShow(msgBubble));
   if (sticky) {
@@ -175,8 +221,72 @@ async function showMsg(msg, duration = 2200) {
 }
 
 // ===== 展开 / 收起（主体始终显示，气泡在主体上方弹出） =====
-const COLLAPSED_SIZE = [112, 112];
-const EXPANDED_SIZE = [264, 232];
+// 收起时只需盖住「球 + 四周留白」：球径变了这两个数就跟着变（见 applyBallAppearance）。
+let COLLAPSED_SIZE = [112, 112];
+// 展开态是「输入气泡 + 球」：气泡固定 264×132，下面留给球的部分随球径变化。
+let EXPANDED_SIZE = [264, 232];
+
+// ===== 悬浮球外观（主题色 / 大小）=====
+// 球体是 SVG 画的，颜色由引擎的主题色给；大小走 CSS 变量 --ball-size，
+// 气泡、进度环、可点击区域全部由它推导，改一个地方就够。
+const BALL_DEFAULT_COLOR = '#F3F0EA';
+const BALL_MIN_SIZE = 48;
+const BALL_MAX_SIZE = 96;
+let ballSize = 64;
+let ballColor = BALL_DEFAULT_COLOR;
+
+// 体色偏亮用深色眼睛，偏暗用浅色眼睛，避免「黑球看不清眼」
+function eyeColorFor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || '').trim());
+  if (!m) return '#1A1A1A';
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum < 0.45 ? '#FFFFFF' : '#1A1A1A';
+}
+
+function normalizeBallSize(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 64;
+  return Math.min(BALL_MAX_SIZE, Math.max(BALL_MIN_SIZE, Math.round(n)));
+}
+
+// 窗口底部留给球的竖向高度（球 + 上下留白）。所有面板的高度都是「内容 + 这块」算的。
+function ballArea() {
+  return ballSize + 48;
+}
+
+// 把配置文件里的外观项落到界面上：球径走 CSS 变量 + 可点击区域，主题色走引擎主题
+function applyBallAppearance(cfg) {
+  if (!cfg) return;
+  const color = /^#[0-9a-f]{6}$/i.test(String(cfg.ballColor || '')) ? cfg.ballColor : BALL_DEFAULT_COLOR;
+  ballColor = color;
+  // 主题色就是默认米白时，回到引擎自带的柔光配色（不加镜面高光），保持原样；
+  // 其它颜色才走「高光 + 更深暗部」的自定义分支，换色后球体依然是圆的。
+  if (color.toUpperCase() === BALL_DEFAULT_COLOR.toUpperCase()) {
+    ball.setTheme(null);
+  } else {
+    ball.setTheme(color, eyeColorFor(color));
+  }
+
+  const size = normalizeBallSize(cfg.ballSize != null ? cfg.ballSize : ballSize);
+  if (size === ballSize) return;
+  ballSize = size;
+  document.documentElement.style.setProperty('--ball-size', size + 'px');
+  // 「球 + 四周留白」：右边 22 + 左侧阴影 26 / 下边 24 + 上边 24，都是固定量
+  COLLAPSED_SIZE = [size + 48, size + 48];
+  // 展开态 = 气泡（132 高）+ 球底距 24 + 球 + 间隔 12
+  EXPANDED_SIZE = [264, 168 + size];
+  // 区域只能变大不能变小的判断交给 resizeNow：它按传入尺寸直接下发
+  if (!expanded && !anyPanelOpen() && !ctxOpen) {
+    resizeNow(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+  } else {
+    resizeNow(
+      Math.max(lastRegion.w, COLLAPSED_SIZE[0]),
+      Math.max(lastRegion.h, COLLAPSED_SIZE[1])
+    );
+  }
+}
 
 // 当前窗口「可见且可点击」的区域（CSS 像素）。后端是用 SetWindowRgn 在窗口右下角
 // 挖一个 w×h 的矩形，所以气泡一旦比这个矩形宽，左侧就会被硬裁掉一截。
@@ -208,10 +318,150 @@ function measureMsg(msg) {
   return { width, lines, height: MSG_LINE_H + (lines - 1) * 16 };
 }
 
-// resize 窗口尺寸（表情动画由引擎 rAF 驱动，无需额外处理）
+// ===== 窗口可见区域（形状裁剪） =====
+// 主窗口是一个 500×620 的透明矩形。这里把「屏幕上真的有东西」的元素按布局盒子
+// 算成形状报给主进程，主进程用 SetWindowRgn 把这些形状并起来当窗口区域：
+// 形状以外既不绘制、也不接收鼠标，所以球的留白、气泡之间的缝隙都不会再挡点击。
+function layoutBox(el) {
+  let x = 0;
+  let y = 0;
+  let node = el;
+  while (node && node !== document.body && node !== document.documentElement) {
+    x += node.offsetLeft;
+    y += node.offsetTop;
+    node = node.offsetParent;
+  }
+  return { x, y, w: el.offsetWidth, h: el.offsetHeight };
+}
+
+// 用 offset* 而不用 getBoundingClientRect：入场动画带 scale，
+// 视觉矩形比真实布局小一圈，按它算会把气泡边缘误判成透明。
+function rectShapeOf(el, radius, pad = 0) {
+  if (!el || !el.isConnected) return null;
+  const cs = getComputedStyle(el);
+  if (cs.display === 'none' || cs.visibility === 'hidden') return null;
+  const box = layoutBox(el);
+  if (box.w < 2 || box.h < 2) return null;
+  return {
+    kind: 'rect',
+    x: box.x - pad,
+    y: box.y - pad,
+    w: box.w + pad * 2,
+    h: box.h + pad * 2,
+    r: radius || 0,
+  };
+}
+
+// 面板外扩：底部小箭头（.bubble::after 在框下 6px）必须留着，
+// 顺带留一点点给投影，出入场动画也就不会被硬切。
+const PANEL_PAD = 6;
+// 气泡比菜单多留几像素：.bubble::after 那个 12×12 旋转 45° 的箭头，
+// 最下沿在面板下方约 8.5px（-6px 定位 + 半对角线 8.5），只留 6px 会把箭尖削平。
+const BUBBLE_PAD = 10;
+
+function collectHitShapes() {
+  const shapes = [];
+  // 球本体：按球的方框 + 小圆角算，不额外放大。
+  // 不用纯椭圆是因为睡眠的 zzz 粒子画在球的右上角，会被椭圆切掉；
+  // hover 时球有 scale(1.06)，补 2px 免得放大后的边缘被裁。
+  const ballBox = layoutBox(btn);
+  if (ballBox.w >= 2 && ballBox.h >= 2) {
+    const grow = ballHovered ? 2 : 0;
+    shapes.push({
+      kind: 'rect',
+      x: ballBox.x - grow,
+      y: ballBox.y - grow,
+      w: ballBox.w + grow * 2,
+      h: ballBox.h + grow * 2,
+      r: 10,
+    });
+  }
+  // 右上角关闭按钮：不 hover 时是透明的（opacity:0），这时不该占位。
+  // 位置用 getBoundingClientRect：hover 时球 scale(1.06)，这个 × 是球的子元素也跟着
+  // 放大外移，按布局盒子算会切掉它外沿一条。
+  // 再外扩 2px：SetWindowRgn 的圆形边缘是硬邦邦的多边形（不带抗锯齿），
+  // 裁剪边正好压在 × 自己的平滑边缘上时，看起来就是被“削平”了。
+  // 淡出期间（opacity 还在过渡）也要继续占位，否则 × 会一边变淡一边被裁。
+  const closeOpacity = parseFloat(getComputedStyle(miniClose).opacity || '0');
+  if (ballHovered || closeOpacity > 0.01) {
+    const cr = miniClose.getBoundingClientRect();
+    if (cr.width >= 2 && cr.height >= 2) {
+      const pad = 2;
+      const w = cr.width + pad * 2;
+      shapes.push({
+        kind: 'rect',
+        x: cr.left - pad,
+        y: cr.top - pad,
+        w,
+        h: cr.height + pad * 2,
+        r: w / 2,
+      });
+    }
+  }
+  // 所有可见气泡：面板本体 + 箭头/投影那一点点
+  document.querySelectorAll('.bubble').forEach((el) => {
+    if (el.classList.contains('hidden')) return;
+    const s = rectShapeOf(el, 12, BUBBLE_PAD);
+    if (s) shapes.push(s);
+  });
+  // 右键菜单（含子菜单面板）
+  document.querySelectorAll('#ctxMenu .ctx-panel').forEach((el) => {
+    const s = rectShapeOf(el, 10, PANEL_PAD);
+    if (s) shapes.push(s);
+  });
+  // 球体进度环 / 百分比胶囊：看得见就别让点击漏到后面。
+  // 环是画到元素边缘上的（r=46 + 3.5 描边 ≈ 满框），区域取正框会把环的外沿
+  // 平切出四道直角；胶囊的圆角同理。这里各留一点余量 + 圆角。
+  ['ballProgress', 'ballPctPill'].forEach((id) => {
+    const el = document.getElementById(id);
+    if (!el || el.classList.contains('hidden')) return;
+    const inner = el.querySelector('span');
+    const s = inner && inner.offsetWidth > 0
+      ? rectShapeOf(inner, inner.offsetHeight / 2, 2)
+      : rectShapeOf(el, 10, 3);
+    if (s) shapes.push(s);
+  });
+  return shapes;
+}
+
+// 立刻上报一次形状（调用处要 await 它再播入场动画，否则第一帧会被旧区域切掉）
+function pushHitShapes() {
+  try {
+    return Promise.resolve(window.api.setHitShapes(collectHitShapes(), window.innerWidth))
+      .catch((err) => console.error('上报窗口形状失败', err));
+  } catch (err) {
+    console.error('上报窗口形状失败', err);
+    return Promise.resolve();
+  }
+}
+
+let hitSyncTimer = 0;
+// 合帧上报：同一轮里的多次布局变化只发一次
+function syncHitShapes() {
+  if (hitSyncTimer) return;
+  hitSyncTimer = setTimeout(() => {
+    hitSyncTimer = 0;
+    pushHitShapes();
+  }, 0);
+}
+
+// 面板内容异步变高（列表渲染、图片加载、状态行换行）时也要把新形状补上去，
+// 否则多出来的部分会被窗口区域裁掉。
+let shapeObserver = null;
+function watchShapeSize(el) {
+  if (!el) return;
+  if (!shapeObserver && typeof ResizeObserver === 'function') {
+    shapeObserver = new ResizeObserver(() => syncHitShapes());
+  }
+  if (shapeObserver) shapeObserver.observe(el);
+}
+document.querySelectorAll('.bubble').forEach(watchShapeSize);
+
+// 窗口自身尺寸固定（DESIGN_W×DESIGN_H），可见范围完全由形状决定；
+// 这个函数保留成「布局变了，重报一次形状」的语义，避免改动各处调用点。
 async function resizeWindowSmooth(w, h) {
-  lastRegion = { w, h };
-  await window.api.resizeWindow(w, h);
+  lastRegion = { w: Math.min(w, DESIGN_W), h: Math.min(h, DESIGN_H) };
+  await pushHitShapes();
 }
 
 // ===== 气泡显隐过渡动画（.entering 入场 / .closing 退场，时长与 styles.css 保持一致） =====
@@ -226,15 +476,9 @@ function bubbleShow(el) {
   el.classList.remove('entering');
   el.classList.remove('hidden');
   void el.offsetWidth;
-  // 兜底：气泡比当前可见区域宽时把区域向左补出来（SetWindowRgn 以右下角为锚点），
-  // 免得又出现「气泡左侧被裁一刀」。这里用 offsetLeft/offsetWidth 量布局位置，
-  // 不受入场动画的 transform 影响。
-  const needW = Math.ceil(window.innerWidth - el.offsetLeft) + 6;
-  if (needW > lastRegion.w + 1 && lastRegion.w < DESIGN_W) {
-    const w = Math.min(DESIGN_W, needW);
-    if (w > lastRegion.w) resizeWindowSmooth(w, lastRegion.h);
-  }
   el.classList.add('entering');
+  // 气泡从透明进入可见：把它算进窗口可见区域（否则刚弹出的气泡不显示也点不动）
+  syncHitShapes();
 }
 
 // 退场：先播插值到隐藏态，动画结束后（BUBBLE_HIDE_MS）再真正置为 display:none
@@ -246,6 +490,8 @@ function bubbleHide(el) {
   el._hideTimer = setTimeout(() => {
     el.classList.add('hidden');
     el.classList.remove('closing');
+    // 已经看不见了，可点区域收回球
+    syncHitShapes();
   }, BUBBLE_HIDE_MS);
 }
 
@@ -305,15 +551,20 @@ async function expand(mode = 'url') {
     return;
   }
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
-  if (docs.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || disp.open) {
+  if (docs.open || dd.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || todo.open) {
     if (docs.open) hideDocsPanel();
+    if (dd.open) hideDdPanel();
     if (face.open) hideFacePanel();
     if (wm.open) hideWmPanel();
     if (fs.open) hideFsPanel();
     if (shred.open) hideShredPanel();
     if (album.open) hideAlbumPanel();
     if (idcard.open) hideIdcardPanel();
+    if (exState.open) hideExPanel();
+    if (rail.open) hideRailPanel();
+    if (room.open) hideRoomPanel();
     if (disp.open) hideDispPanel();
+    if (todo.open) hideTodoPanel();
     // 等面板退场（200ms）再缩窗口，否则 320 宽的面板会在淡出途中被 264 的窗口裁掉左边一截
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
   }
@@ -350,9 +601,9 @@ const DRAG_CLICK_THRESHOLD = 6; // 像素
 let dragArmed = false;
 let downPos = null;
 
-// 可交互元素（输入框/按钮/气泡）不参与拖动
+// 可交互元素（输入框/按钮/气泡/右键菜单）不参与拖动
 function isInteractive(el) {
-  return !!el.closest('input, button, .mini-close, #bubble, #docsBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #albumBubble, #idcardBubble, #dispBubble, #msgBubble');
+  return !!el.closest('input, textarea, button, .mini-close, #bubble, #docsBubble, #ddBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #albumBubble, #idcardBubble, #exBubble, #railBubble, #dispBubble, #trBubble, #msgBubble, #ctxMenu');
 }
 
 document.addEventListener('mousedown', (e) => {
@@ -371,6 +622,9 @@ document.addEventListener('mouseup', (e) => {
   window.api.stopDrag();
   // 未移动视为点击：点击主体切换展开/收起；点击窗口内其他非对话框区域则收起气泡
   if (moved < DRAG_CLICK_THRESHOLD) {
+    // 右键菜单开着时，任何一次点击都先只当作「收起菜单」，不触发球的左键行为
+    if (ctxOpen) { closeCtxMenu(); return; }
+    if (e.target.closest('#ctxMenu')) return;
     if (e.target.closest('#floatButton')) {
       // 只有点击才唤醒睡眠（拖动不再唤醒），先进入“困”过渡
       wakeUp();
@@ -390,34 +644,52 @@ document.addEventListener('mouseup', (e) => {
       // 还没用过任何工具时保持原行为——把已展开的气泡收起。
       const closePanels = () => {
         if (docs.open) hideDocsPanel();
+        if (dd.open) hideDdPanel();
         if (face.open) hideFacePanel();
         if (wm.open) hideWmPanel();
         if (fs.open) hideFsPanel();
         if (shred.open) hideShredPanel();
         if (album.open) hideAlbumPanel();
         if (idcard.open) hideIdcardPanel();
+        if (exState.open) hideExPanel();
+        if (rail.open) hideRailPanel();
+        if (room.open) hideRoomPanel();
         if (disp.open) hideDispPanel();
+        if (trState.open) hideTrPanel();
+        if (todo.open) hideTodoPanel();
         if (expanded) collapse();
       };
       window.api.openLastTool()
         .then((opened) => { if (!opened) closePanels(); })
         .catch(closePanels);
     } else if (!e.target.closest('#bubble') && !e.target.closest('#docsBubble')
+      && !e.target.closest('#ddBubble')
       && !e.target.closest('#faceBubble') && !e.target.closest('#wmBubble')
       && !e.target.closest('#fsBubble') && !e.target.closest('#shredBubble')
       && !e.target.closest('#albumBubble') && !e.target.closest('#idcardBubble')
+      && !e.target.closest('#exBubble')
+      && !e.target.closest('#railBubble')
+      && !e.target.closest('#roomBubble')
       && !e.target.closest('#dispBubble')
+      && !e.target.closest('#trBubble')
+      && !e.target.closest('#todoBubble')
       && !e.target.closest('#msgBubble')) {
       // 点击窗口内空白（气泡以外）→ 收起气泡与文档面板
       if (expanded) collapse();
       if (docs.open) hideDocsPanel();
+      if (dd.open) hideDdPanel();
       if (face.open) hideFacePanel();
       if (wm.open) hideWmPanel();
       if (fs.open) hideFsPanel();
       if (shred.open) hideShredPanel();
       if (album.open) hideAlbumPanel();
       if (idcard.open) hideIdcardPanel();
+      if (exState.open) hideExPanel();
+      if (rail.open) hideRailPanel();
+      if (room.open) hideRoomPanel();
       if (disp.open) hideDispPanel();
+      if (trState.open) hideTrPanel();
+      if (todo.open) hideTodoPanel();
     }
   }
 });
@@ -430,19 +702,372 @@ document.addEventListener('mouseleave', () => {
   }
 });
 
+// ===== 右键悬浮球：自定义菜单 =====
+// 原生 Win32 菜单的字体、行高、间距、配色全由系统决定，右键球上又老又糙，也跟不上
+// 应用里圆角气泡的风格。这里改成自绘菜单：条目数据由主进程给（context_menu_model），
+// 点击回主进程执行（context_menu_action），样式照输入框右键菜单那种白面板 + 胶囊高亮。
+const ctxLayer = document.getElementById('ctxMenu');
+const ctxRoot = ctxLayer.querySelector('.ctx-root');
+const ctxSub = ctxLayer.querySelector('.ctx-sub');
+const CTX_PAD = 8;           // 菜单离窗口边缘的最小留白
+const CTX_GAP = 4;           // 子菜单与主菜单的水平间距
+const CTX_OPEN_DELAY = 80;   // 悬停多久展开子菜单
+const CTX_CLOSE_DELAY = 240; // 离开后多久收起（留出斜着移进子菜单的时间）
+let ctxOpen = false;
+let ctxOpening = false;      // 正在等主进程返回菜单数据
+let ctxSubRow = null;        // 当前展开子菜单对应的分组行
+let ctxOpenTimer = null;
+let ctxPendingRow = null;    // 等待展开的那一行（防止每次轮询都重置计时器）
+let ctxCloseTimer = null;
+let ctxSubSeq = 0;           // 收起动画的序号，防止旧定时器把新子菜单藏掉
+
+// 线性小图标（20×20 viewBox，颜色交给 CSS 的 currentColor）
+const CTX_ICONS = {
+  system: '<rect x="5.5" y="5.5" width="9" height="9" rx="2"/><path d="M8 3.5v2M12 3.5v2M8 14.5v2M12 14.5v2M3.5 8h2M3.5 12h2M14.5 8h2M14.5 12h2"/>',
+  daily: '<rect x="4.5" y="3.5" width="11" height="13" rx="2"/><path d="M7.5 7.5h5M7.5 10.5h5M7.5 13.5h3"/>',
+  business: '<rect x="3.5" y="6.5" width="13" height="9" rx="2"/><path d="M7.5 6.5V5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1v1.5M3.5 10.5h13"/>',
+  junk: '<path d="M4.5 6h11"/><path d="M8 6V4.5h4V6"/><path d="M6.3 6l.6 9.2a1.5 1.5 0 0 0 1.5 1.4h3.2a1.5 1.5 0 0 0 1.5-1.4L13.7 6"/>',
+  large: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3l1.5 2h5.5A1.5 1.5 0 0 1 16.5 8.5v5A1.5 1.5 0 0 1 15 15H5a1.5 1.5 0 0 1-1.5-1.5Z"/>',
+  cdrive: '<rect x="3.5" y="5" width="13" height="10" rx="2"/><path d="M3.5 10.5h13"/><path d="M6.5 12.9h.01M9.5 12.9h.01"/>',
+  display: '<circle cx="10" cy="10" r="3"/><path d="M10 2.8v1.4M10 15.8v1.4M2.8 10h1.4M15.8 10h1.4M5 5l1 1M14 14l1 1M15 5l-1 1M6 14l-1 1"/>',
+  translate: '<circle cx="10" cy="10" r="6.4"/><path d="M3.6 10h12.8"/><path d="M10 3.6c2.1 1.9 3.3 4.1 3.3 6.4s-1.2 4.5-3.3 6.4c-2.1-1.9-3.3-4.1-3.3-6.4S7.9 5.5 10 3.6Z"/>',
+  paste: '<rect x="7" y="3.5" width="6" height="2.6" rx="1"/><path d="M7 6.8H5.6A1.6 1.6 0 0 0 4 8.4v7.2a1.6 1.6 0 0 0 1.6 1.6h8.8a1.6 1.6 0 0 0 1.6-1.6V8.4a1.6 1.6 0 0 0-1.6-1.6H13"/><path d="M7.5 11.2h5M7.5 13.6h3"/>',
+  docs: '<path d="M5.5 3.5h5.2l3.8 3.8v9.2a1 1 0 0 1-1 1H5.5a1 1 0 0 1-1-1V4.5a1 1 0 0 1 1-1Z"/><path d="M10.5 3.5v4h4"/><path d="M7.5 11h5M7.5 13.5h3"/>',
+  filefind: '<circle cx="9" cy="9" r="4.8"/><path d="M12.6 12.6 16.5 16.5"/>',
+  watermark: '<path d="M10 3.2s4.6 4.3 4.6 7.6a4.6 4.6 0 0 1-9.2 0C5.4 7.5 10 3.2 10 3.2Z"/>',
+  face: '<circle cx="10" cy="10" r="6.6"/><path d="M7.8 8.6h.01M12.2 8.6h.01"/><path d="M7.4 12.2a3 3 0 0 0 5.2 0"/>',
+  album: '<rect x="3.8" y="3.8" width="5.4" height="5.4" rx="1.4"/><rect x="10.8" y="3.8" width="5.4" height="5.4" rx="1.4"/><rect x="3.8" y="10.8" width="5.4" height="5.4" rx="1.4"/><rect x="10.8" y="10.8" width="5.4" height="5.4" rx="1.4"/>',
+  idcard: '<rect x="3" y="5.2" width="14" height="9.6" rx="2"/><circle cx="7.6" cy="9.4" r="1.5"/><path d="M5.4 12.7c.6-.9 1.3-1.4 2.2-1.4s1.6.5 2.2 1.4"/><path d="M11.6 9.4h3.2M11.6 12.2h3.2"/>',
+  extract: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3l1.5 2h5A1.5 1.5 0 0 1 16 8.5v5A1.5 1.5 0 0 1 14.5 15H5a1.5 1.5 0 0 1-1.5-1.5Z"/><path d="M10 9.2v3.6M8.3 11.2 10 12.9l1.7-1.7"/>',
+  note: '<path d="M3.5 7.5V5.2a1.7 1.7 0 0 1 1.7-1.7h2.3M12.5 3.5h2.3a1.7 1.7 0 0 1 1.7 1.7v2.3M16.5 12.5v2.3a1.7 1.7 0 0 1-1.7 1.7h-2.3M7.5 16.5H5.2a1.7 1.7 0 0 1-1.7-1.7v-2.3"/><circle cx="10" cy="10" r="2.4"/>',
+  todo: '<rect x="3.5" y="4.8" width="13" height="11.4" rx="2"/><path d="M3.5 8.2h13"/><path d="M6.9 3.4v2.6M13.1 3.4v2.6"/><path d="M7.3 11.6l1.4 1.4 3.1-3.1"/>',
+  rail: '<rect x="5" y="3.2" width="10" height="10.6" rx="2.6"/><path d="M5 9.6h10"/><path d="M7.6 6.2h4.8"/><path d="M7.2 13.8 5.6 16.6M12.8 13.8l1.6 2.8"/><circle cx="7.6" cy="11.6" r="0.9"/><circle cx="12.4" cy="11.6" r="0.9"/>',
+  room: '<rect x="3.4" y="4.4" width="13.2" height="11.2" rx="1.8"/><path d="M3.4 8.2h13.2M8.4 8.2v7.4"/>',
+  datefix: '<rect x="3.6" y="4.8" width="12.8" height="11.6" rx="2"/><path d="M3.6 8.4h12.8"/><path d="M7.2 3.3v2.7M12.8 3.3v2.7"/><path d="M6.9 11.3h2.2M6.9 13.7h4.6"/>',
+  open: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3l1.5 2h5A1.5 1.5 0 0 1 16 8.5V9"/><path d="M3.2 9.5h13.6l-1.5 5.4a1.6 1.6 0 0 1-1.55 1.2H5.9a1.6 1.6 0 0 1-1.55-1.2Z"/>',
+  clean: '<path d="M14.5 4.5 9.2 9.8"/><path d="M8.8 8.9 5.6 12.1l2.9 2.9 3.2-3.2Z"/><path d="M5.6 12.1 3.5 16.5l4.4-2.1"/>',
+  autostart: '<path d="M10 3.5v6.2"/><path d="M6.6 6.1a5.1 5.1 0 1 0 6.8 0"/>',
+  update: '<circle cx="10" cy="10" r="6.6"/><path d="M10 13.4V6.8"/><path d="M7.3 9.5 10 6.8l2.7 2.7"/>',
+  settings: '<path d="M3.5 7h13M3.5 13h13"/><circle cx="7.5" cy="7" r="1.9"/><circle cx="12.5" cy="13" r="1.9"/>',
+  quit: '<path d="M12.4 6.4V5.2A1.7 1.7 0 0 0 10.7 3.5H5.2A1.7 1.7 0 0 0 3.5 5.2v9.6a1.7 1.7 0 0 0 1.7 1.7h5.5a1.7 1.7 0 0 0 1.7-1.7v-1.2"/><path d="M9.6 10h7.1M14.2 7.4 16.8 10l-2.6 2.6"/>',
+  admin: '<path d="M10 3.2 4.7 5.3v4.4c0 3.3 2.2 5.9 5.3 7.1 3.1-1.2 5.3-3.8 5.3-7.1V5.3Z"/><path d="M7.7 9.9l1.7 1.7 3-3"/>',
+  codes: '<circle cx="7.2" cy="12.4" r="3.1"/><path d="M9.4 10.2 15.8 3.8M13.2 6.4l1.8 1.8M11.4 8.2l1.8 1.8"/>'
+};
+
+// 下一帧执行。WebView2 在窗口被遮挡时会节流 rAF，这里配一个超时兜底，
+// 免得菜单因为「一直没等到下一帧」而卡在全透明状态不出现。
+function ctxNextFrame(fn) {
+  let done = false;
+  const run = () => {
+    if (done) return;
+    done = true;
+    fn();
+  };
+  requestAnimationFrame(run);
+  setTimeout(run, 60);
+}
+
+function ctxIcon(name) {
+  const paths = CTX_ICONS[name];
+  if (!paths) return '';
+  return '<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.5" '
+    + `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+}
+
+// 按后端给的条目建一行（普通条目 / 分组行 / 分隔线）
+function ctxBuildRow(entry) {
+  if (entry.kind === 'sep') {
+    const sep = document.createElement('div');
+    sep.className = 'ctx-sep';
+    return sep;
+  }
+  const row = document.createElement('div');
+  row.className = 'ctx-item';
+  row.dataset.id = entry.id || '';
+  row.dataset.kind = entry.kind || 'item';
+  row._entry = entry;
+
+  if (entry.checked) row.classList.add('checked');
+  if (entry.danger) row.classList.add('danger');
+  row.innerHTML = `<span class="ctx-icon">${ctxIcon(entry.icon)}</span>`
+    + '<span class="ctx-label"></span>'
+    + (entry.kind === 'group'
+      // 子菜单默认向左展开，所以箭头也朝左；翻到右边时由 CSS 转 180°
+      ? '<span class="ctx-arrow"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" '
+        + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+        + '<path d="M6.2 2.4 3.8 5l2.4 2.6"/></svg></span>'
+      : (entry.checked
+        ? '<span class="ctx-check"><svg viewBox="0 0 10 10" fill="none" stroke="currentColor" '
+          + 'stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round">'
+          + '<path d="M1.8 5.2 4 7.4 8.2 3.2"/></svg></span>'
+        : '<span class="ctx-check"></span>'));
+  // 文案用 textContent 落进去，避免菜单文案里的字符被当成 HTML
+  row.querySelector('.ctx-label').textContent = entry.label || '';
+
+  row.addEventListener('mouseenter', () => {
+    if (entry.kind === 'group') {
+      ctxScheduleSub(row, entry);
+    } else {
+      // 滑过普通行不能立刻收子菜单：手从分组行往左移进子菜单时，上下抖一点就会碰到
+      // 相邻行，立刻收起就再也够不到子菜单了。这里只排队收起，进到子菜单里会取消。
+      ctxScheduleSubClose();
+    }
+  });
+  row.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (entry.kind === 'group') {
+      ctxShowSub(row, entry);
+      return;
+    }
+    ctxRun(entry.id);
+  });
+  return row;
+}
+
+function ctxClearSub() {
+  ctxCancelSub();
+  if (ctxSubRow) ctxSubRow.classList.remove('active');
+  ctxSubRow = null;
+  ctxSubSeq++;
+  ctxSub.classList.add('hidden');
+  ctxSub.classList.remove('entering', 'closing');
+  ctxSub.innerHTML = '';
+  ctxRoot.classList.remove('ctx-sub-right');
+}
+
+function ctxCancelOpen() {
+  clearTimeout(ctxOpenTimer);
+  ctxOpenTimer = null;
+  ctxPendingRow = null;
+}
+
+function ctxCancelClose() {
+  clearTimeout(ctxCloseTimer);
+  ctxCloseTimer = null;
+}
+
+function ctxScheduleSub(row, entry) {
+  ctxCancelClose();
+  // 已经是展开的这一组：不用再排队
+  if (ctxSubRow === row) { ctxCancelOpen(); return; }
+  // 已经在等这一组展开：保持原来的计时，别每帧都把它顶回起点（否则永远到不了 80ms）
+  if (ctxPendingRow === row) return;
+  ctxCancelOpen();
+  ctxPendingRow = row;
+  ctxOpenTimer = setTimeout(() => {
+    ctxOpenTimer = null;
+    ctxPendingRow = null;
+    ctxShowSub(row, entry);
+  }, CTX_OPEN_DELAY);
+}
+
+function ctxCancelSub() {
+  ctxCancelOpen();
+  ctxCancelClose();
+}
+
+function ctxScheduleSubClose() {
+  ctxCancelOpen();
+  // 子菜单没开着就没什么可收的；已经在倒计时也不要重置（否则鼠标停在普通行上永不触发）
+  if (ctxCloseTimer || !ctxSubRow) return;
+  ctxCloseTimer = setTimeout(() => {
+    ctxCloseTimer = null;
+    ctxHideSub();
+  }, CTX_CLOSE_DELAY);
+}
+
+// 子菜单的展开 / 收起只认「全局光标位置」，不认 WebView 的 hover 事件。
+// 两个原因：窗口的可见可点击区域是 SetWindowRgn 裁出来的，光标跨过裁剪边界时浏览器
+// 可能收不到 mouseleave / mouseenter，靠 hover 判断会把刚展开的子菜单误收；
+// 另外分组行只有 32px 高，横向移向左侧子菜单时手一抖滑进相邻行就会被顶掉。
+// 主进程每 33ms 轮询一次全屏光标位置，用元素命中测试判断光标在哪个行/面板里。
+function ctxPointerTick(x, y) {
+  if (!ctxOpen) return;
+  const el = document.elementFromPoint(x, y);
+  if (el && el.closest('.ctx-sub')) { ctxCancelSub(); return; }
+  const row = el && el.closest('.ctx-panel .ctx-item');
+  if (row && row.dataset.kind === 'group' && row._entry) {
+    ctxScheduleSub(row, row._entry);
+    return;
+  }
+  // 普通行、面板留白、分割线、以及窗口外：都只是排队收起，进到子菜单里会取消
+  ctxScheduleSubClose();
+}
+
+async function ctxShowSub(row, entry) {
+  ctxCancelSub();
+  if (!ctxOpen || !entry.children || !entry.children.length) return;
+
+  // 切换分组时把上一组的高亮摘掉，当前分组保持高亮（子菜单开着时它一直是「当前项」）
+  if (ctxSubRow && ctxSubRow !== row) ctxSubRow.classList.remove('active');
+  row.classList.add('active');
+
+  ctxSubSeq++;
+  ctxSubRow = row;
+  ctxSub.innerHTML = '';
+  entry.children.forEach((child) => ctxSub.appendChild(ctxBuildRow(child)));
+  ctxSub.classList.remove('hidden', 'closing');
+  watchShapeSize(ctxSub);
+
+  // 同样直接量：读尺寸会强制同步布局，量完再落位（不用等帧，理由见 openCtxMenu）
+  // 球永远贴在屏幕右下角，子菜单默认向左展开；左边放不下才翻到右
+  const rootRect = ctxRoot.getBoundingClientRect();
+  const rowRect = row.getBoundingClientRect();
+  const subW = ctxSub.offsetWidth;
+  const subH = ctxSub.offsetHeight;
+  let left = rootRect.left - CTX_GAP - subW;
+  const toRight = left < CTX_PAD;
+  if (toRight) left = rootRect.right + CTX_GAP;
+  left = Math.max(CTX_PAD, Math.min(left, window.innerWidth - CTX_PAD - subW));
+  // 子菜单顶边对齐分组行，超出窗口时整块上移
+  let top = rowRect.top - 6;
+  top = Math.max(CTX_PAD, Math.min(top, window.innerHeight - CTX_PAD - subH));
+
+  ctxSub.style.left = Math.round(left) + 'px';
+  ctxSub.style.top = Math.round(top) + 'px';
+  ctxSub.style.transformOrigin = `${toRight ? 'left' : 'right'} top`;
+  // 箭头方向跟着展开方向走
+  ctxRoot.classList.toggle('ctx-sub-right', toRight);
+  // 子菜单同样要先把可点击区域补到它左边，再播入场，否则左侧会被裁掉一条
+  await ctxSyncRegion();
+  syncHitShapes();
+  ctxNextFrame(() => {
+    if (ctxOpen && ctxSubRow === row) ctxSub.classList.add('entering');
+  });
+}
+
+function ctxHideSub() {
+  if (!ctxSubRow) return;
+  ctxCancelSub();
+  ctxSubRow.classList.remove('active');
+  ctxSubRow = null;
+  const seq = ++ctxSubSeq;
+  ctxSub.classList.remove('entering');
+  ctxSub.classList.add('closing');
+  setTimeout(() => {
+    if (seq !== ctxSubSeq) return;
+    ctxSub.classList.add('hidden');
+    ctxSub.classList.remove('closing');
+    ctxSub.innerHTML = '';
+    ctxRoot.classList.remove('ctx-sub-right');
+    syncHitShapes();
+  }, 120);
+}
+
+// 菜单出现/收起前把新的形状立刻落下去。
+// 调用处要 await 它再播入场动画，否则第一帧菜单会被旧的裁剪区域切掉一块。
+async function ctxSyncRegion() {
+  if (!ctxOpen) return;
+  await pushHitShapes();
+}
+
+async function ctxRun(id) {
+  if (!id) return;
+  closeCtxMenu();
+  try {
+    await window.api.menuAction(id);
+  } catch (err) {
+    console.error('菜单动作执行失败', err);
+  }
+}
+
+async function openCtxMenu(x, y) {
+  if (ctxOpen) { closeCtxMenu(); return; }
+  if (ctxOpening) return;
+  ctxOpening = true;
+  let model;
+  try {
+    model = await window.api.menuModel();
+  } catch (err) {
+    console.error('读取右键菜单失败', err);
+    model = null;
+  } finally {
+    ctxOpening = false;
+  }
+  // 未激活：主进程已经弹了「请输入激活码」气泡，这里什么都不做
+  if (!model || !model.licensed || !Array.isArray(model.items) || !model.items.length) return;
+
+  ctxClearSub();
+  ctxRoot.innerHTML = '';
+  model.items.forEach((entry) => ctxRoot.appendChild(ctxBuildRow(entry)));
+  ctxRoot.classList.remove('hidden', 'entering', 'closing');
+  ctxLayer.classList.remove('hidden');
+  watchShapeSize(ctxRoot);
+  ctxOpen = true;
+  document.body.classList.add('menu-open');
+  setBallHovered(false);
+
+  // 先按左上角量出尺寸，再按光标位置摆好：全程 opacity 为 0，不会闪一下再跳。
+  // 读 offsetWidth/offsetHeight 会强制同步布局，量到的就是最终尺寸（图标是内联 SVG，
+  // 尺寸由 CSS 固定，不存在「稍后再变高」的情况，所以不用等帧——等帧在窗口被遮挡时
+  // 会被 WebView2 节流，反而让菜单迟迟不出现）。
+  ctxRoot.style.left = '0px';
+  ctxRoot.style.top = '0px';
+  const w = ctxRoot.offsetWidth;
+  const h = ctxRoot.offsetHeight;
+  const W = window.innerWidth;
+  const H = window.innerHeight;
+  // 默认在光标右下展开；贴边时翻到左上，和系统菜单一致
+  const flipX = x + w > W - CTX_PAD;
+  const flipY = y + h > H - CTX_PAD;
+  let left = flipX ? x - w : x;
+  let top = flipY ? y - h : y;
+  left = Math.max(CTX_PAD, Math.min(left, W - CTX_PAD - w));
+  top = Math.max(CTX_PAD, Math.min(top, H - CTX_PAD - h));
+  ctxRoot.style.left = Math.round(left) + 'px';
+  ctxRoot.style.top = Math.round(top) + 'px';
+  // 缩放原点落在光标那一角：从鼠标处「弹」出来，而不是原地放大
+  ctxRoot.style.transformOrigin = `${flipX ? 'right' : 'left'} ${flipY ? 'bottom' : 'top'}`;
+  // 先把可点击区域撑到菜单大小，再播入场：否则菜单会先被旧的裁剪矩形切掉一块
+  await ctxSyncRegion();
+  syncHitShapes();
+  ctxNextFrame(() => {
+    if (ctxOpen) ctxRoot.classList.add('entering');
+  });
+}
+
+function closeCtxMenu() {
+  if (!ctxOpen) return;
+  ctxOpen = false;
+  ctxCancelSub();
+  ctxHideSub();
+  document.body.classList.remove('menu-open');
+  ctxRoot.classList.remove('entering');
+  ctxRoot.classList.add('closing');
+  ctxRoot.classList.remove('ctx-sub-right');
+  setTimeout(() => {
+    if (ctxOpen) return;
+    ctxRoot.classList.add('hidden');
+    ctxRoot.classList.remove('closing');
+    ctxRoot.innerHTML = '';
+    ctxLayer.classList.add('hidden');
+    // 菜单已经不在屏上：窗口区域里把菜单那几块去掉
+    syncHitShapes();
+  }, 130);
+}
+
+// 子菜单内部也吃鼠标事件：从分组行斜着移进子菜单时不能被判成「离开」
+ctxSub.addEventListener('mouseenter', ctxCancelSub);
+ctxSub.addEventListener('mouseleave', ctxScheduleSubClose);
+
 // ===== 事件绑定 =====
 btn.addEventListener('contextmenu', (e) => {
   e.preventDefault();
-  // 原生右键菜单弹出期间，小球不再显示拖拽抓手，避免菜单选择时光标仍是抓取样式；
-  // 菜单关闭后由 ball-hover-clear 事件移除该类（见下方监听）。
-  document.body.classList.add('menu-open');
-  window.api.openContextMenu();
+  openCtxMenu(e.clientX, e.clientY);
 });
 
 // 整个主窗口屏蔽 WebView2 浏览器默认右键菜单（返回/刷新/另存为/打印/更多工具/检查等）；
-// 小球主体的右键由上面的 btn 监听单独打开原生工具菜单，气泡内右键也一并吞掉。
+// 小球主体的右键由上面的 btn 监听单独打开自定义工具菜单，气泡内右键也一并吞掉。
 document.addEventListener('contextmenu', (e) => {
   e.preventDefault();
+  if (ctxOpen && !e.target.closest('#ctxMenu')) closeCtxMenu();
+});
+
+// 点窗口内菜单以外的位置：收起菜单（点窗口外由主进程的 mouse-outside-click 负责）
+document.addEventListener('mousedown', (e) => {
+  if (!ctxOpen) return;
+  if (e.target.closest('#ctxMenu') || e.target.closest('#floatButton')) return;
+  closeCtxMenu();
 });
 
 // 右上角关闭按钮：退出或最小化到托盘（由设置决定）
@@ -467,17 +1092,22 @@ msgBubble.addEventListener('click', (e) => {
   window.api.openLicense();
 });
 
-// Esc 收起输入气泡 / 文档面板 / 人脸比对气泡
+// Esc 收起输入气泡 / 文档面板 / 人脸比对气泡 / 右键菜单
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Escape') return;
+  if (ctxOpen) { closeCtxMenu(); return; }
   if (expanded) collapse();
   if (docs.open) hideDocsPanel();
+  if (dd.open) hideDdPanel();
   if (face.open) hideFacePanel();
   if (wm.open) hideWmPanel();
   if (fs.open) hideFsPanel();
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (exState.open) hideExPanel();
+  if (rail.open) hideRailPanel();
+  if (room.open) hideRoomPanel();
   if (disp.open) hideDispPanel();
 });
 
@@ -588,6 +1218,11 @@ function resetIdleTimer() {
 window.api.onGlobalMouse(({ mx, my, wx, wy }) => {
   updateBallHover(mx, my, wx, wy);
   syncPanelCursor();
+  // 右键菜单开着时，用全局光标位置判断子菜单该不该展开/收起（不依赖 WebView 的 hover）
+  if (ctxOpen) {
+    const dpr = window.devicePixelRatio || 1;
+    ctxPointerTick((mx - wx) / dpr, (my - wy) / dpr);
+  }
   // 生气表情时取消瞳孔跟随（愤怒的眼神固定）
   if (ball.emotionId === '21') { ball.clearGaze(); return; }
   const rect = btn.getBoundingClientRect();
@@ -689,12 +1324,8 @@ function fitInputBubbleSoon() {
 
 async function fitInputBubble() {
   if (!expanded) return;
-  const h = bubble.offsetHeight;
-  if (!h) return;
-  // 气泡 bottom 是 100px，再留 18px 余量
-  const need = Math.max(EXPANDED_SIZE[1], Math.ceil(h + 100 + 18));
-  if (Math.abs(need - (lastRegion.h || 0)) < 12) return;
-  await resizeWindowSmooth(EXPANDED_SIZE[0], need);
+  // 窗口尺寸固定，气泡高度变化只需把新形状重报一次
+  syncHitShapes();
 }
 
 // 进度监听器只注册一次
@@ -782,12 +1413,6 @@ async function doActivateInBubble(code) {
   }
 }
 
-// 原生右键菜单关闭后，主进程会通知一次：菜单可能让 WebView 丢失 hover 状态
-window.api.onBallHoverClear(() => {
-  setBallHovered(false);
-  document.body.classList.remove('menu-open');
-});
-
 // ===== 主进程触发的事件 =====
 window.api.onActivateInput((payload) => {
   // 三种用途：license（激活码）、admin（管理员登录）、其余按链接输入处理
@@ -810,10 +1435,15 @@ window.api.promptTake().then((pending) => {
   }
 }).catch(() => {});
 window.api.onToast((msg) => showMsg(msg));
+// 更新下载进度：文字由 Rust 侧按语言拼好，这里只负责「同一口气泡不断刷新」。
+// 30s 的兜底时长足够覆盖整个下载过程，每条进度都会重置计时器。
+window.__TAURI__.event.listen('update-progress', (e) => showMsg(e.payload, 30000));
 // 点击主窗口以外的屏幕任意位置（气泡以外）→ 收起输入气泡与文档面板
 window.api.onOutsideClick(() => {
   // 点到窗口外的桌面/其它程序：立即清掉悬浮态，不等下一次鼠标轮询
   setBallHovered(false);
+  // 右键菜单开着：点到菜单外面就先收起菜单（它也是「点空白消失」的一员）
+  if (ctxOpen) { closeCtxMenu(); return; }
   // 正在系统文件选择框里操作：那不是「点空白收起」，不能收面板
   if (docsPickerOpen || Date.now() < docsSuppressUntil) return;
   if (facePickerOpen || Date.now() < faceSuppressUntil) return;
@@ -821,15 +1451,26 @@ window.api.onOutsideClick(() => {
   if (fsPickerOpen || Date.now() < fsSuppressUntil) return;
   if (albumPickerOpen || Date.now() < albumSuppressUntil) return;
   if (idcardPickerOpen || Date.now() < idcardSuppressUntil) return;
+  if (exPickerOpen || Date.now() < exSuppressUntil) return;
+  if (railPickerOpen || Date.now() < railSuppressUntil) return;
+  if (roomPickerOpen || Date.now() < roomSuppressUntil) return;
+  if (trPickerOpen || Date.now() < trSuppressUntil) return;
+  if (ddPickerOpen || Date.now() < ddSuppressUntil) return;
   if (expanded) collapse();
   if (docs.open) hideDocsPanel();
+  if (dd.open) hideDdPanel();
   if (face.open) hideFacePanel();
   if (wm.open) hideWmPanel();
   if (fs.open) hideFsPanel();
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (exState.open) hideExPanel();
+  if (rail.open) hideRailPanel();
+  if (room.open) hideRoomPanel();
   if (disp.open) hideDispPanel();
+  if (trState.open) hideTrPanel();
+  if (todo.open) hideTodoPanel();
 });
 
 // 所有声明就绪后启动空闲睡觉计时（2 分钟无点击触发睡觉）
@@ -848,40 +1489,51 @@ function applyLang(lang) {
   if (window.I18N.lang === next) return;
   window.I18N.setLang(next);
   if (docs.open) { renderDocs(); docsLayout(); }
+  if (dd.open) { renderDd(); ddLayout(); }
   if (face.open) { renderFace(); faceLayout(); }
   if (wm.open) { renderWm(); wmLayout(); }
   if (album.open) { renderAlbum(); albumLayout(); }
   if (idcard.open) { renderIdcard(); idcardLayout(); }
+  if (room.open) { renderRoom(); roomLayout(); }
   if (fs.open) { renderFs(); fsLayout(); }
   if (shred.open) { renderShred(); shredLayout(); }
   if (disp.open) { renderDisp(); dispLayout(); }
+  if (todo.open) { todoRender(); todoLayout(); }
 }
 
-async function loadLangFromConfig() {
+async function loadUiConfig() {
   let lang = 'zh';
+  let cfg = null;
   try {
-    const cfg = await invoke('config_get');
+    cfg = await invoke('config_get');
     if (cfg && cfg.lang) lang = cfg.lang;
   } catch (err) {
     console.error('读取语言配置失败', err);
   }
   window.I18N.setLang(lang);
+  applyBallAppearance(cfg);
   if (docs.open) { renderDocs(); docsLayout(); }
+  if (dd.open) { renderDd(); ddLayout(); }
   if (face.open) { renderFace(); faceLayout(); }
   if (wm.open) { renderWm(); wmLayout(); }
   if (album.open) { renderAlbum(); albumLayout(); }
   if (idcard.open) { renderIdcard(); idcardLayout(); }
+  if (rail.open) { renderRail(); railLayout(); }
+  if (room.open) { renderRoom(); roomLayout(); }
   if (fs.open) { renderFs(); fsLayout(); }
   if (shred.open) { renderShred(); shredLayout(); }
   if (disp.open) { renderDisp(); dispLayout(); }
+  if (todo.open) { todoRender(); todoLayout(); }
 }
 
 try {
   window.__TAURI__.event.listen('config-changed', (e) => {
-    applyLang(e.payload && e.payload.lang);
+    const cfg = e.payload || {};
+    applyLang(cfg.lang);
+    applyBallAppearance(cfg);
   });
 } catch (err) {
-  console.error('语言切换监听注册失败', err);
+  console.error('配置变更监听注册失败', err);
 }
 
 const docsBubble = document.getElementById('docsBubble');
@@ -961,7 +1613,7 @@ async function docsLayout() {
   clearTimeout(docsBubble._hideTimer);
   docsBubble.classList.remove('closing', 'hidden');
   const h = Math.min(DOCS_MAX_H, Math.max(160, docsBubble.offsetHeight));
-  await resizeNow(DOCS_W, Math.round(h + 112));
+  await resizeNow(DOCS_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (docs.open) bubbleShow(docsBubble);
   });
@@ -973,13 +1625,19 @@ async function hideOtherToolBubbles(except) {
   // 粘贴链接输入气泡同样占这个位置，先收起
   if (expanded) { collapse(); any = true; }
   if (except !== 'docs' && docs.open) { hideDocsPanel(); any = true; }
+  if (except !== 'dd' && dd.open) { hideDdPanel(); any = true; }
   if (except !== 'face' && face.open) { hideFacePanel(); any = true; }
   if (except !== 'wm' && wm.open) { hideWmPanel(); any = true; }
   if (except !== 'album' && album.open) { hideAlbumPanel(); any = true; }
   if (except !== 'idcard' && idcard.open) { hideIdcardPanel(); any = true; }
+  if (except !== 'ex' && exState.open) { hideExPanel(); any = true; }
+  if (except !== 'rail' && rail.open) { hideRailPanel(); any = true; }
+  if (except !== 'room' && room.open) { hideRoomPanel(); any = true; }
   if (except !== 'fs' && fs.open) { hideFsPanel(); any = true; }
   if (except !== 'shred' && shred.open) { hideShredPanel(); any = true; }
   if (except !== 'disp' && disp.open) { hideDispPanel(); any = true; }
+  if (except !== 'tr' && trState.open) { hideTrPanel(); any = true; }
+  if (except !== 'todo' && todo.open) { hideTodoPanel(); any = true; }
   // 消息提示气泡也占同一个位置，一并退场
   if (!msgBubble.classList.contains('hidden')) { bubbleHide(msgBubble); any = true; }
   // 等淡出动画走完再让新面板入场，否则两块气泡会短暂压在一起
@@ -1540,7 +2198,7 @@ async function faceLayout() {
   clearTimeout(faceBubble._hideTimer);
   faceBubble.classList.remove('closing', 'hidden');
   const h = Math.min(FACE_MAX_H, Math.max(160, faceBubble.offsetHeight));
-  await resizeNow(FACE_W, Math.round(h + 112));
+  await resizeNow(FACE_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (face.open) bubbleShow(faceBubble);
   });
@@ -1912,7 +2570,7 @@ async function albumLayout() {
   clearTimeout(albumBubble._hideTimer);
   albumBubble.classList.remove('closing', 'hidden');
   const h = Math.min(ALBUM_MAX_H, Math.max(160, albumBubble.offsetHeight));
-  await resizeNow(ALBUM_W, Math.round(h + 112));
+  await resizeNow(ALBUM_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (album.open) bubbleShow(albumBubble);
   });
@@ -2288,7 +2946,7 @@ async function idcardLayout() {
   clearTimeout(idcardBubble._hideTimer);
   idcardBubble.classList.remove('closing', 'hidden');
   const h = Math.min(IDCARD_MAX_H, Math.max(160, idcardBubble.offsetHeight));
-  await resizeNow(IDCARD_W, Math.round(h + 112));
+  await resizeNow(IDCARD_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (idcard.open) bubbleShow(idcardBubble);
   });
@@ -2538,6 +3196,1186 @@ try {
   console.error('证件信息提取事件监听注册失败', err);
 }
 
+// ===== 铁路订车单信息提取：行程信息提示 PDF/图片 → 本机 OCR → 按旅客透视的座位表 =====
+const railBubble = document.getElementById('railBubble');
+const railBack = document.getElementById('railBack');
+const railClose = document.getElementById('railClose');
+const railList = document.getElementById('railList');
+const railCount = document.getElementById('railCount');
+const railPick = document.getElementById('railPick');
+const railHint = document.getElementById('railHint');
+const railActions = document.getElementById('railActions');
+const railStart = document.getElementById('railStart');
+const railRun = document.getElementById('railRun');
+const railRunName = document.getElementById('railRunName');
+const railRunFill = document.getElementById('railRunFill');
+const railRunLabel = document.getElementById('railRunLabel');
+const railRunPct = document.getElementById('railRunPct');
+const railCancel = document.getElementById('railCancel');
+const railDone = document.getElementById('railDone');
+const railDoneMsg = document.getElementById('railDoneMsg');
+const railResults = document.getElementById('railResults');
+const railOpenDir = document.getElementById('railOpenDir');
+const railAgain = document.getElementById('railAgain');
+
+const RAIL_W = 380;
+const RAIL_MAX_H = 508;
+
+const rail = {
+  open: false,
+  running: false,
+  stage: 'choose',
+  items: [],
+  outputs: [],
+  lastPct: 0,
+};
+let railPickerOpen = false;
+let railSuppressUntil = 0;
+let railQuietTimer = 0;
+
+async function railLayout() {
+  clearTimeout(railBubble._hideTimer);
+  railBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(RAIL_MAX_H, Math.max(160, railBubble.offsetHeight));
+  await resizeNow(RAIL_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (rail.open) bubbleShow(railBubble);
+  });
+}
+
+async function openRailPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('rail');
+  if (seq !== toolOpenSeq) return;
+  rail.open = true;
+  if (rail.stage !== 'done' && rail.stage !== 'running') rail.stage = 'choose';
+  renderRail();
+  await railLayout();
+}
+
+function hideRailPanel() {
+  if (!rail.open) return;
+  rail.open = false;
+  bubbleHide(railBubble);
+}
+
+function renderRailList() {
+  railList.innerHTML = '';
+  if (!rail.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'face-list-empty';
+    empty.textContent = T('rail.listEmpty');
+    railList.appendChild(empty);
+    return;
+  }
+  rail.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel || '';
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (rail.running) return;
+      rail.items.splice(idx, 1);
+      renderRail();
+      railLayout();
+    });
+    row.append(name, size, remove);
+    railList.appendChild(row);
+  });
+}
+
+function renderRail() {
+  const onDone = rail.stage === 'done';
+  const showChoose = rail.stage === 'choose';
+  renderRailList();
+  railCount.textContent = String(rail.items.length);
+  railActions.classList.toggle('hidden', !showChoose);
+  railHint.classList.toggle('hidden', !showChoose);
+  railRun.classList.toggle('hidden', rail.stage !== 'running');
+  railDone.classList.toggle('hidden', !onDone);
+  railBack.classList.toggle('hidden', !onDone);
+  railStart.disabled = rail.running || !rail.items.length;
+
+  if (showChoose) {
+    if (!rail.items.length) {
+      railHint.textContent = T('rail.hintEmpty');
+    } else {
+      railHint.textContent = T('rail.hintReady', { n: rail.items.length });
+    }
+  }
+}
+
+async function pickRail() {
+  railPickerOpen = true;
+  try {
+    const picked = await invoke('rail_pick');
+    let added = 0;
+    picked.forEach((f) => {
+      if (!f.ok) return;
+      if (rail.items.some((x) => x.path === f.path)) return;
+      rail.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('rail');
+    rail.open = true;
+    rail.stage = 'choose';
+    renderRail();
+    if (!added && picked.length) railHint.textContent = T('rail.notSupported');
+    await railLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('rail');
+    rail.open = true;
+    railHint.textContent = T('rail.pickFailed', { err });
+    railHint.classList.remove('hidden');
+    renderRail();
+    await railLayout();
+  } finally {
+    railPickerOpen = false;
+  }
+}
+
+function armRailQuiet() {
+  clearTimeout(railQuietTimer);
+  // 整份 6 页约 30s，单张票 0.5s；3s 没进度才切成不确定态，免得正常识别来回抖。
+  railQuietTimer = setTimeout(() => {
+    if (!rail.running) return;
+    railRunFill.classList.add('is-indeterminate');
+    railRunPct.textContent = T('docs.working');
+  }, 3000);
+}
+
+function disarmRailQuiet() {
+  clearTimeout(railQuietTimer);
+  railQuietTimer = 0;
+  railRunFill.classList.remove('is-indeterminate');
+}
+
+async function startRail() {
+  if (rail.running || !rail.items.length) return;
+  rail.running = true;
+  rail.stage = 'running';
+  rail.outputs = [];
+  railRunName.textContent = '';
+  railRunLabel.textContent = T('rail.runStart');
+  railRunPct.textContent = '0%';
+  railRunFill.style.width = '0%';
+  rail.lastPct = 0;
+  disarmRailQuiet();
+  armRailQuiet();
+  renderRail();
+  await railLayout();
+  showRing(0);
+
+  try {
+    await invoke('rail_start', {
+      job: { files: rail.items.map((f) => f.path) },
+    });
+  } catch (err) {
+    rail.running = false;
+    hideRing();
+    onRailDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onRailProgress(payload) {
+  if (!payload || !rail.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 单调守卫：进度按单元重算，异常时会回退，回退不画。
+  if (pct < rail.lastPct) {
+    disarmRailQuiet();
+    armRailQuiet();
+    return;
+  }
+  rail.lastPct = pct;
+  disarmRailQuiet();
+  railRunFill.style.width = `${pct}%`;
+  railRunPct.textContent = `${Math.round(pct)}%`;
+  armRailQuiet();
+  if (payload.name) railRunName.textContent = payload.name;
+  if (payload.label) railRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onRailDone(payload) {
+  const ok = !!(payload && payload.ok);
+  rail.running = false;
+  disarmRailQuiet();
+  hideRing();
+  rail.outputs = (payload && payload.outputs) || [];
+  rail.stage = 'done';
+
+  railDoneMsg.textContent = (payload && payload.message) || T(ok ? 'docs.successStatus' : 'rail.failed');
+  railDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  railResults.innerHTML = '';
+  rail.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    railResults.appendChild(row);
+  });
+  railOpenDir.disabled = !ok;
+
+  if (ok) rail.items = [];
+
+  if (!rail.open) {
+    showMsg(ok ? T('rail.doneToast') : T('rail.failedToast'), 2600);
+    return;
+  }
+  renderRail();
+  railLayout();
+}
+
+railPick.addEventListener('click', (e) => { e.stopPropagation(); pickRail(); });
+railStart.addEventListener('click', (e) => { e.stopPropagation(); startRail(); });
+railCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('rail_cancel').catch(() => {});
+  railRunLabel.textContent = T('rail.canceling');
+});
+railOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  railSuppressUntil = Date.now() + 1500;
+  invoke('rail_open_outdir', { paths: rail.outputs.map((o) => o.path) }).catch(() => {});
+});
+railBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (rail.running) return;
+  rail.stage = 'choose';
+  rail.outputs = [];
+  renderRail();
+  railLayout();
+});
+railAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  rail.stage = 'choose';
+  rail.items = [];
+  rail.outputs = [];
+  hideRailPanel();
+});
+railClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (rail.running) invoke('rail_cancel').catch(() => {});
+  hideRailPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('rail-open', () => openRailPanel());
+  window.__TAURI__.event.listen('rail-progress', (e) => onRailProgress(e.payload));
+  window.__TAURI__.event.listen('rail-done', (e) => onRailDone(e.payload));
+} catch (err) {
+  console.error('铁路订车单信息提取事件监听注册失败', err);
+}
+
+// ===== 文档日期格式调整（业务工具）：doc / docx / xls / xlsx → 统一日期写法 =====
+// 后端只改日期文字与日期单元格的显示格式，其它内容原样保留。
+// 这个入口属于「业务工具」，与「日常工具 → 文档工具」的转换 / 压缩互不相干。
+const ddBubble = document.getElementById('ddBubble');
+const ddBack = document.getElementById('ddBack');
+const ddClose = document.getElementById('ddClose');
+const ddList = document.getElementById('ddList');
+const ddFormats = document.getElementById('ddFormats');
+const ddHint = document.getElementById('ddHint');
+const ddActions = document.getElementById('ddActions');
+const ddPick = document.getElementById('ddPick');
+const ddStart = document.getElementById('ddStart');
+const ddRun = document.getElementById('ddRun');
+const ddRunName = document.getElementById('ddRunName');
+const ddRunFill = document.getElementById('ddRunFill');
+const ddRunLabel = document.getElementById('ddRunLabel');
+const ddRunPct = document.getElementById('ddRunPct');
+const ddCancel = document.getElementById('ddCancel');
+const ddDone = document.getElementById('ddDone');
+const ddDoneMsg = document.getElementById('ddDoneMsg');
+const ddResults = document.getElementById('ddResults');
+const ddOpenDir = document.getElementById('ddOpenDir');
+const ddAgain = document.getElementById('ddAgain');
+
+// 气泡宽 320（.docs-bubble）+ 球右边距 22 + 边距，和文档工具保持同一套窗口尺寸
+const DD_W = 360;
+const DD_MAX_H = 520;
+
+// 可选写法：id 原样传给后端（后端只认这五个），sample 直接当芯片文案
+const DD_FORMATS = [
+  { id: 'yyyy-MM-dd', sample: '2024-01-05' },
+  { id: 'yyyy/MM/dd', sample: '2024/01/05' },
+  { id: 'yyyy.MM.dd', sample: '2024.01.05' },
+  { id: 'yyyy年M月d日', sample: '2024年1月5日' },
+  { id: 'yyyy年MM月dd日', sample: '2024年01月05日' },
+];
+
+const dd = {
+  open: false,
+  running: false,
+  stage: 'choose',   // choose | running | done
+  items: [],
+  outputs: [],
+  fmt: 'yyyy-MM-dd',
+  lastPct: 0,
+};
+let ddPickerOpen = false;
+let ddSuppressUntil = 0;
+
+async function ddLayout() {
+  clearTimeout(ddBubble._hideTimer);
+  ddBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(DD_MAX_H, Math.max(160, ddBubble.offsetHeight));
+  await resizeNow(DD_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => { if (dd.open) bubbleShow(ddBubble); });
+}
+
+async function openDdPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('dd');
+  if (seq !== toolOpenSeq) return;
+  dd.open = true;
+  // 完成页 / 进度页再打开时保持原页面，只有首页才重置
+  if (dd.stage !== 'done' && dd.stage !== 'running') dd.stage = 'choose';
+  renderDd();
+  await ddLayout();
+}
+
+function hideDdPanel() {
+  if (!dd.open) return;
+  dd.open = false;
+  bubbleHide(ddBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+  // 跑任务时球上还留着进度环，等结束再让球回到空闲状态
+  if (!dd.running) resetIdleTimer();
+}
+
+function renderDdFormats() {
+  if (!ddFormats.childElementCount) {
+    DD_FORMATS.forEach((f) => {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.dataset.fmt = f.id;
+      chip.textContent = f.sample;
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (dd.running) return;
+        dd.fmt = f.id;
+        renderDd();
+        ddLayout();
+      });
+      ddFormats.appendChild(chip);
+    });
+  }
+  Array.from(ddFormats.children).forEach((c) => {
+    c.classList.toggle('active', c.dataset.fmt === dd.fmt);
+  });
+}
+
+function renderDdList() {
+  ddList.innerHTML = '';
+  if (!dd.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'docs-empty';
+    empty.textContent = T('dd.listEmpty');
+    ddList.appendChild(empty);
+    return;
+  }
+  dd.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel || '';
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (dd.running) return;
+      dd.items.splice(idx, 1);
+      renderDd();
+      ddLayout();
+    });
+    row.append(name, size, remove);
+    ddList.appendChild(row);
+  });
+}
+
+function renderDd() {
+  const showChoose = dd.stage === 'choose';
+  const onDone = dd.stage === 'done';
+  renderDdList();
+  ddFormats.classList.toggle('hidden', !showChoose);
+  ddHint.classList.toggle('hidden', !showChoose);
+  ddActions.classList.toggle('hidden', !showChoose);
+  ddRun.classList.toggle('hidden', dd.stage !== 'running');
+  ddDone.classList.toggle('hidden', !onDone);
+  ddBack.classList.toggle('hidden', !onDone);
+  ddPick.textContent = dd.items.length ? T('dd.pickMore') : T('dd.pick');
+  ddStart.disabled = dd.running || !dd.items.length;
+
+  if (showChoose) {
+    renderDdFormats();
+    ddHint.textContent = dd.items.length
+      ? T('dd.hintReady', { n: dd.items.length, fmt: dd.fmt })
+      : T('dd.hintEmpty');
+  }
+}
+
+async function pickDd() {
+  ddPickerOpen = true;
+  try {
+    const picked = await invoke('docdate_pick');
+    const list = Array.isArray(picked) ? picked : [];
+    let added = 0;
+    let rejected = null;
+    list.forEach((f) => {
+      if (!f.ok) {
+        if (!rejected) rejected = f;
+        return;
+      }
+      if (dd.items.some((x) => x.path === f.path)) return;
+      dd.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('dd');
+    dd.open = true;
+    dd.stage = 'choose';
+    renderDd();
+    if (!added && rejected) {
+      ddHint.textContent = T('dd.unsupported', { name: rejected.name, reason: rejected.reason });
+      ddHint.classList.remove('hidden');
+    }
+    await ddLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('dd');
+    dd.open = true;
+    dd.stage = 'choose';
+    renderDd();
+    ddHint.textContent = T('dd.pickFailed', { err: String(err) });
+    ddHint.classList.remove('hidden');
+    await ddLayout();
+  } finally {
+    ddPickerOpen = false;
+  }
+}
+
+async function startDd() {
+  if (dd.running || !dd.items.length) return;
+  dd.running = true;
+  dd.stage = 'running';
+  dd.outputs = [];
+  ddRunName.textContent = dd.items[0] ? dd.items[0].name : '';
+  ddRunLabel.textContent = T('dd.runStart');
+  ddRunPct.textContent = '0%';
+  ddRunFill.style.width = '0%';
+  dd.lastPct = 0;
+  renderDd();
+  await ddLayout();
+  showRing(0);
+
+  try {
+    await invoke('docdate_start', {
+      files: dd.items.map((f) => f.path),
+      format: dd.fmt,
+    });
+  } catch (err) {
+    dd.running = false;
+    hideRing();
+    onDdDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onDdProgress(payload) {
+  if (!payload || !dd.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 进度按「第几个文件 + 文件内百分比」重算，个别环节会回退，回退不画
+  if (pct < dd.lastPct) return;
+  dd.lastPct = pct;
+  ddRunFill.style.width = `${pct}%`;
+  ddRunPct.textContent = `${Math.round(pct)}%`;
+  if (payload.name) ddRunName.textContent = payload.name;
+  if (payload.label) ddRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onDdDone(payload) {
+  const ok = !!(payload && payload.ok);
+  dd.running = false;
+  hideRing();
+  dd.outputs = (payload && payload.outputs) || [];
+  dd.stage = 'done';
+
+  ddDoneMsg.textContent = (payload && payload.message) || T(ok ? 'dd.success' : 'dd.failed');
+  ddDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  ddResults.innerHTML = '';
+  dd.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    ddResults.appendChild(row);
+  });
+  ddOpenDir.disabled = !ok;
+
+  if (ok) dd.items = [];
+
+  if (!dd.open) {
+    showMsg(ok ? T('dd.doneToast') : T('dd.failedToast'), 2600);
+    return;
+  }
+  renderDd();
+  ddLayout();
+}
+
+ddPick.addEventListener('click', (e) => { e.stopPropagation(); pickDd(); });
+ddStart.addEventListener('click', (e) => { e.stopPropagation(); startDd(); });
+ddCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('docdate_cancel').catch(() => {});
+  ddRunLabel.textContent = T('dd.canceling');
+});
+ddOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  ddSuppressUntil = Date.now() + 1500;
+  invoke('docdate_open_outdir', { paths: dd.outputs.map((o) => o.path) }).catch(() => {});
+});
+ddBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (dd.running) return;
+  dd.stage = 'choose';
+  dd.outputs = [];
+  renderDd();
+  ddLayout();
+});
+ddAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  dd.stage = 'choose';
+  dd.items = [];
+  dd.outputs = [];
+  hideDdPanel();
+});
+ddClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (dd.running) invoke('docdate_cancel').catch(() => {});
+  hideDdPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('docdate-open', () => openDdPanel());
+  window.__TAURI__.event.listen('docdate-progress', (e) => onDdProgress(e.payload));
+  window.__TAURI__.event.listen('docdate-done', (e) => onDdDone(e.payload));
+} catch (err) {
+  console.error('文档日期格式调整事件监听注册失败', err);
+}
+
+// ===== 台湾分房表信息提取：分房表 doc/docx → 客人信息 xlsx（纯规则解析，不联网） =====
+const roomBubble = document.getElementById('roomBubble');
+const roomBack = document.getElementById('roomBack');
+const roomClose = document.getElementById('roomClose');
+const roomList = document.getElementById('roomList');
+const roomCount = document.getElementById('roomCount');
+const roomPick = document.getElementById('roomPick');
+const roomHint = document.getElementById('roomHint');
+const roomActions = document.getElementById('roomActions');
+const roomStart = document.getElementById('roomStart');
+const roomRun = document.getElementById('roomRun');
+const roomRunName = document.getElementById('roomRunName');
+const roomRunFill = document.getElementById('roomRunFill');
+const roomRunLabel = document.getElementById('roomRunLabel');
+const roomRunPct = document.getElementById('roomRunPct');
+const roomCancel = document.getElementById('roomCancel');
+const roomDone = document.getElementById('roomDone');
+const roomDoneMsg = document.getElementById('roomDoneMsg');
+const roomResults = document.getElementById('roomResults');
+const roomOpenDir = document.getElementById('roomOpenDir');
+const roomAgain = document.getElementById('roomAgain');
+
+const ROOM_W = 380;
+const ROOM_MAX_H = 508;
+
+const room = {
+  open: false,
+  running: false,
+  stage: 'choose',
+  items: [],
+  outputs: [],
+  lastPct: 0,
+};
+let roomPickerOpen = false;
+let roomSuppressUntil = 0;
+
+async function roomLayout() {
+  clearTimeout(roomBubble._hideTimer);
+  roomBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(ROOM_MAX_H, Math.max(160, roomBubble.offsetHeight));
+  await resizeNow(ROOM_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (room.open) bubbleShow(roomBubble);
+  });
+}
+
+async function openRoomPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('room');
+  if (seq !== toolOpenSeq) return;
+  room.open = true;
+  if (room.stage !== 'done' && room.stage !== 'running') room.stage = 'choose';
+  renderRoom();
+  await roomLayout();
+}
+
+function hideRoomPanel() {
+  if (!room.open) return;
+  room.open = false;
+  bubbleHide(roomBubble);
+}
+
+function renderRoomList() {
+  roomList.innerHTML = '';
+  if (!room.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'face-list-empty';
+    empty.textContent = T('room.listEmpty');
+    roomList.appendChild(empty);
+    return;
+  }
+  room.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel || '';
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (room.running) return;
+      room.items.splice(idx, 1);
+      renderRoom();
+      roomLayout();
+    });
+    row.append(name, size, remove);
+    roomList.appendChild(row);
+  });
+}
+
+function renderRoom() {
+  const onDone = room.stage === 'done';
+  const showChoose = room.stage === 'choose';
+  renderRoomList();
+  roomCount.textContent = String(room.items.length);
+  roomActions.classList.toggle('hidden', !showChoose);
+  roomHint.classList.toggle('hidden', !showChoose);
+  roomRun.classList.toggle('hidden', room.stage !== 'running');
+  roomDone.classList.toggle('hidden', !onDone);
+  roomBack.classList.toggle('hidden', !onDone);
+  roomStart.disabled = room.running || !room.items.length;
+
+  if (showChoose) {
+    if (!room.items.length) {
+      roomHint.textContent = T('room.hintEmpty');
+    } else {
+      roomHint.textContent = T('room.hintReady', { n: room.items.length });
+    }
+  }
+}
+
+async function pickRoom() {
+  roomPickerOpen = true;
+  try {
+    const picked = await invoke('room_pick');
+    let added = 0;
+    picked.forEach((f) => {
+      if (!f.ok) return;
+      if (room.items.some((x) => x.path === f.path)) return;
+      room.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('room');
+    room.open = true;
+    room.stage = 'choose';
+    renderRoom();
+    if (!added && picked.length) roomHint.textContent = T('room.notSupported');
+    await roomLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('room');
+    room.open = true;
+    roomHint.textContent = T('room.pickFailed', { err });
+    roomHint.classList.remove('hidden');
+    renderRoom();
+    await roomLayout();
+  } finally {
+    roomPickerOpen = false;
+  }
+}
+
+async function startRoom() {
+  if (room.running || !room.items.length) return;
+  room.running = true;
+  room.stage = 'running';
+  room.outputs = [];
+  roomRunName.textContent = '';
+  roomRunLabel.textContent = T('room.runStart');
+  roomRunPct.textContent = '0%';
+  roomRunFill.style.width = '0%';
+  room.lastPct = 0;
+  renderRoom();
+  await roomLayout();
+  showRing(0);
+
+  try {
+    await invoke('room_start', {
+      job: { files: room.items.map((f) => f.path) },
+    });
+  } catch (err) {
+    room.running = false;
+    hideRing();
+    onRoomDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onRoomProgress(payload) {
+  if (!payload || !room.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  if (pct < room.lastPct) return;
+  room.lastPct = pct;
+  roomRunFill.style.width = `${pct}%`;
+  roomRunPct.textContent = `${Math.round(pct)}%`;
+  if (payload.name) roomRunName.textContent = payload.name;
+  if (payload.label) roomRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onRoomDone(payload) {
+  const ok = !!(payload && payload.ok);
+  room.running = false;
+  hideRing();
+  room.outputs = (payload && payload.outputs) || [];
+  room.stage = 'done';
+
+  roomDoneMsg.textContent = (payload && payload.message) || T(ok ? 'docs.successStatus' : 'room.failed');
+  roomDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  roomResults.innerHTML = '';
+  room.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    roomResults.appendChild(row);
+  });
+  roomOpenDir.disabled = !ok;
+
+  if (ok) room.items = [];
+
+  if (!room.open) {
+    showMsg(ok ? T('room.doneToast') : T('room.failedToast'), 2600);
+    return;
+  }
+  renderRoom();
+  roomLayout();
+}
+
+roomPick.addEventListener('click', (e) => { e.stopPropagation(); pickRoom(); });
+roomStart.addEventListener('click', (e) => { e.stopPropagation(); startRoom(); });
+roomCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('room_cancel').catch(() => {});
+  roomRunLabel.textContent = T('room.canceling');
+});
+roomOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  roomSuppressUntil = Date.now() + 1500;
+  invoke('room_open_outdir', { paths: room.outputs.map((o) => o.path) }).catch(() => {});
+});
+roomBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (room.running) return;
+  room.stage = 'choose';
+  room.outputs = [];
+  renderRoom();
+  roomLayout();
+});
+roomAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  room.stage = 'choose';
+  room.items = [];
+  room.outputs = [];
+  hideRoomPanel();
+});
+roomClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (room.running) invoke('room_cancel').catch(() => {});
+  hideRoomPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('room-open', () => openRoomPanel());
+  window.__TAURI__.event.listen('room-progress', (e) => onRoomProgress(e.payload));
+  window.__TAURI__.event.listen('room-done', (e) => onRoomDone(e.payload));
+} catch (err) {
+  console.error('分房表提取事件监听注册失败', err);
+}
+
+// ===== 文件提取：选多个文件夹 → 递归挖出全部文件 → 平铺到一个目标文件夹 =====
+const exBubble = document.getElementById('exBubble');
+const exBack = document.getElementById('exBack');
+const exClose = document.getElementById('exClose');
+const exList = document.getElementById('exList');
+const exCount = document.getElementById('exCount');
+const exPick = document.getElementById('exPick');
+const exOptions = document.getElementById('exOptions');
+const exMove = document.getElementById('exMove');
+const exExts = document.getElementById('exExts');
+const exHint = document.getElementById('exHint');
+const exActions = document.getElementById('exActions');
+const exStart = document.getElementById('exStart');
+const exRun = document.getElementById('exRun');
+const exRunName = document.getElementById('exRunName');
+const exRunFill = document.getElementById('exRunFill');
+const exRunLabel = document.getElementById('exRunLabel');
+const exRunPct = document.getElementById('exRunPct');
+const exCancel = document.getElementById('exCancel');
+const exDone = document.getElementById('exDone');
+const exDoneMsg = document.getElementById('exDoneMsg');
+const exResults = document.getElementById('exResults');
+const exOpenDir = document.getElementById('exOpenDir');
+const exAgain = document.getElementById('exAgain');
+
+const EX_W = 340;
+const EX_MAX_H = 500;
+
+const exState = {
+  open: false,
+  running: false,
+  stage: 'choose',
+  folders: [],
+  zip: '',
+  dir: '',
+  lastPct: 0,
+};
+let exPickerOpen = false;
+let exSuppressUntil = 0;
+
+function exFolderName(path) {
+  const parts = String(path || '').split(/[\\/]/).filter(Boolean);
+  return parts.length ? parts[parts.length - 1] : String(path || '');
+}
+
+function exHumanSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n >= 1024 * 1024 * 1024) return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
+  if (n >= 1024 * 1024) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n >= 1024) return `${Math.round(n / 1024)} KB`;
+  return `${n} B`;
+}
+
+async function exLayout() {
+  clearTimeout(exBubble._hideTimer);
+  exBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(EX_MAX_H, Math.max(160, exBubble.offsetHeight));
+  await resizeNow(EX_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (exState.open) bubbleShow(exBubble);
+  });
+}
+
+async function openExPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('ex');
+  if (seq !== toolOpenSeq) return;
+  exState.open = true;
+  if (exState.stage !== 'done' && exState.stage !== 'running') exState.stage = 'choose';
+  renderEx();
+  await exLayout();
+}
+
+function hideExPanel() {
+  if (!exState.open) return;
+  exState.open = false;
+  bubbleHide(exBubble);
+}
+
+function renderExList() {
+  exList.innerHTML = '';
+  if (!exState.folders.length) {
+    const empty = document.createElement('div');
+    empty.className = 'face-list-empty';
+    empty.textContent = T('ex.listEmpty');
+    exList.appendChild(empty);
+    return;
+  }
+  exState.folders.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row ex-folder-row';
+    const text = document.createElement('span');
+    text.className = 'ex-folder-text';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    const sub = document.createElement('span');
+    sub.className = 'ex-sub';
+    sub.textContent = f.path;
+    text.append(name, sub);
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (exState.running) return;
+      exState.folders.splice(idx, 1);
+      renderEx();
+      exLayout();
+    });
+    row.append(text, remove);
+    exList.appendChild(row);
+  });
+}
+
+function renderEx() {
+  const onDone = exState.stage === 'done';
+  const showChoose = exState.stage === 'choose';
+  renderExList();
+  exCount.textContent = String(exState.folders.length);
+  exOptions.classList.toggle('hidden', !showChoose);
+  exActions.classList.toggle('hidden', !showChoose);
+  exHint.classList.toggle('hidden', !showChoose);
+  exRun.classList.toggle('hidden', exState.stage !== 'running');
+  exDone.classList.toggle('hidden', !onDone);
+  exBack.classList.toggle('hidden', !onDone);
+  exStart.disabled = exState.running || !exState.folders.length;
+
+  if (showChoose) {
+    if (!exState.folders.length) {
+      exHint.textContent = T('ex.hintEmpty');
+    } else {
+      exHint.textContent = T('ex.hintReady', { n: exState.folders.length });
+    }
+  }
+}
+
+async function pickExFolders() {
+  exPickerOpen = true;
+  try {
+    const picked = await invoke('ex_pick_folders');
+    picked.forEach((p) => {
+      const key = String(p).toLowerCase();
+      if (exState.folders.some((f) => f.path.toLowerCase() === key)) return;
+      exState.folders.push({ path: p, name: exFolderName(p) });
+    });
+    await hideOtherToolBubbles('ex');
+    exState.open = true;
+    exState.stage = 'choose';
+    renderEx();
+    await exLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('ex');
+    exState.open = true;
+    exState.stage = 'choose';
+    renderEx();
+    exHint.textContent = T('ex.pickFailed', { err });
+    exHint.classList.remove('hidden');
+    await exLayout();
+  } finally {
+    exPickerOpen = false;
+  }
+}
+
+async function startEx() {
+  if (exState.running || !exState.folders.length) return;
+  exState.running = true;
+  exState.stage = 'running';
+  exState.lastPct = 0;
+  exState.zip = '';
+  exRunName.textContent = '';
+  exRunLabel.textContent = T('ex.runStart');
+  exRunPct.textContent = '0%';
+  exRunFill.style.width = '0%';
+  exRunFill.classList.remove('is-indeterminate');
+  renderEx();
+  await exLayout();
+  showRing(0);
+
+  try {
+    await invoke('ex_start', {
+      job: {
+        folders: exState.folders.map((f) => f.path),
+        exts: exExts.value.trim(),
+        moveFiles: !!exMove.checked,
+      },
+    });
+  } catch (err) {
+    exState.running = false;
+    hideRing();
+    onExDone({ ok: false, message: String(err), dir: exState.dir });
+  }
+}
+
+function onExProgress(payload) {
+  if (!payload || !exState.running) return;
+  if (payload.phase === 'scan') {
+    // 还没数完文件，进度条走不确定态
+    exRunFill.classList.add('is-indeterminate');
+    exRunPct.textContent = T('docs.working');
+    exRunLabel.textContent = T('ex.scanning', { n: payload.found || 0 });
+    if (payload.name) exRunName.textContent = payload.name;
+    return;
+  }
+  exRunFill.classList.remove('is-indeterminate');
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 单调守卫：进度回退不画
+  if (pct < exState.lastPct) return;
+  exState.lastPct = pct;
+  exRunFill.style.width = `${pct}%`;
+  exRunPct.textContent = `${Math.round(pct)}%`;
+  exRunLabel.textContent = T('ex.packing', { done: payload.done || 0, total: payload.total || 0 });
+  if (payload.name) exRunName.textContent = payload.name;
+  updateRing(pct);
+}
+
+function onExDone(payload) {
+  const ok = !!(payload && payload.ok);
+  const p = payload || {};
+  exState.running = false;
+  hideRing();
+  exState.stage = 'done';
+  if (p.zip) exState.zip = p.zip;
+  if (p.dir) exState.dir = p.dir;
+
+  const files = Number(p.files) || 0;
+  const zipName = String(p.zip || '').split(/[\\/]/).pop() || '';
+  let msg;
+  if (!ok) msg = p.message || T('ex.failed');
+  else if (p.canceled) msg = T('ex.doneCanceled');
+  else if (!files || !zipName) msg = T('ex.doneNone');
+  else msg = T('ex.doneOk', { files, name: zipName, size: exHumanSize(p.zipBytes) });
+
+  exDoneMsg.textContent = msg;
+  exDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  exResults.innerHTML = '';
+  const notes = [];
+  if (!p.canceled) {
+    if (p.dirs) notes.push(T('ex.statDirs', { n: p.dirs }));
+    if (p.renamed) notes.push(T('ex.statRenamed', { n: p.renamed }));
+    if (p.filtered) notes.push(T('ex.statFiltered', { n: p.filtered }));
+    if (p.failed) notes.push(T('ex.statFailed', { n: p.failed }));
+    if (p.truncated) notes.push(T('ex.statTruncated'));
+  }
+  notes.forEach((text) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = text;
+    row.append(name);
+    exResults.appendChild(row);
+  });
+
+  const errors = Array.isArray(p.errors) ? p.errors : [];
+  errors.slice(0, 4).forEach((text) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = text;
+    name.title = text;
+    row.append(name);
+    exResults.appendChild(row);
+  });
+
+  if (!exState.open) {
+    showMsg(
+      ok ? (p.canceled ? T('ex.doneCanceled') : T('ex.doneToast')) : T('ex.failedToast'),
+      2600,
+    );
+    return;
+  }
+  renderEx();
+  exLayout();
+}
+
+exPick.addEventListener('click', (e) => { e.stopPropagation(); pickExFolders(); });
+exStart.addEventListener('click', (e) => { e.stopPropagation(); startEx(); });
+exCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('ex_cancel').catch(() => {});
+  exRunLabel.textContent = T('ex.canceling');
+});
+exOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  exSuppressUntil = Date.now() + 1500;
+  invoke('ex_open_result', { zip: exState.zip || null }).catch(() => {});
+});
+exBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (exState.running) return;
+  exState.stage = 'choose';
+  renderEx();
+  exLayout();
+});
+exAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  exState.stage = 'choose';
+  exState.folders = [];
+  exState.zip = '';
+  exState.dir = '';
+  exExts.value = '';
+  exMove.checked = false;
+  hideExPanel();
+});
+exClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (exState.running) invoke('ex_cancel').catch(() => {});
+  hideExPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('ex-open', () => openExPanel());
+  window.__TAURI__.event.listen('ex-progress', (e) => onExProgress(e.payload));
+  window.__TAURI__.event.listen('ex-done', (e) => onExDone(e.payload));
+} catch (err) {
+  console.error('文件提取事件监听注册失败', err);
+}
+
 // ===== 图片水印去除：选图 → 画笔 / 框选 mask → 模型修复 =====
 const wmBubble = document.getElementById('wmBubble');
 const wmTitle = document.getElementById('wmTitle');
@@ -2602,7 +4440,7 @@ async function wmLayout() {
   clearTimeout(wmBubble._hideTimer);
   wmBubble.classList.remove('closing', 'hidden');
   const h = Math.min(WM_MAX_H, Math.max(160, wmBubble.offsetHeight));
-  await resizeNow(WM_W, Math.round(h + 112));
+  await resizeNow(WM_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (wm.open) bubbleShow(wmBubble);
   });
@@ -3300,7 +5138,7 @@ async function fsLayout() {
   fsBubble.classList.remove('closing', 'hidden');
   const h = Math.min(FS_MAX_H, Math.max(160, fsBubble.offsetHeight));
   fs.lastH = h;
-  await resizeNow(FS_W, Math.round(h + 112));
+  await resizeNow(FS_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (fs.open) bubbleShow(fsBubble);
   });
@@ -3711,7 +5549,7 @@ async function shredLayout() {
   shredBubble.classList.remove('closing', 'hidden');
   const h = Math.min(SHRED_MAX_H, Math.max(160, shredBubble.offsetHeight));
   shred.lastH = h;
-  await resizeNow(SHRED_W, Math.round(h + 112));
+  await resizeNow(SHRED_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (shred.open) bubbleShow(shredBubble);
   });
@@ -4101,7 +5939,7 @@ async function dispLayout() {
   clearTimeout(dispBubble._hideTimer);
   dispBubble.classList.remove('closing', 'hidden');
   const h = Math.min(DISP_MAX_H, Math.max(150, dispBubble.offsetHeight));
-  await resizeNow(DISP_W, Math.round(h + 112));
+  await resizeNow(DISP_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
     if (disp.open) bubbleShow(dispBubble);
   });
@@ -4337,10 +6175,9 @@ async function fitWindowToDesign() {
     // 窗口改了但视口一点没动：这台机器不接受这种改法，别再空转，交给 CSS 兜底
     if (window.innerWidth === cw && window.innerHeight === ch) break;
   }
-  // fit 内部用的是推算比例；这里按实测视口再算一次裁剪区域，确保「可点击区域」
-  // 与真实内容严格对齐（比例算大了会让窗口露出透明边，透出后面的程序）
+  // 视口已定，按实测布局把窗口可见区域定下来（形状之外既不绘制也不接收鼠标）
   try {
-    await window.api.resizeWindow(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+    await pushHitShapes();
   } catch (err) {
     console.error('裁剪区域重算失败', err);
   }
@@ -4353,9 +6190,814 @@ async function fitWindowToDesign() {
 
 fitWindowToDesign().catch((err) => console.error('窗口尺寸校准异常', err));
 
-// 所有函数声明完成后按配置落定界面语言（默认中文），
+// 所有函数声明完成后按配置落定界面语言与悬浮球外观（默认中文、米白 64px），
 // 再检查是否有右键菜单带进来的粉碎路径（本次可能是从资源管理器拉起的）。
-loadLangFromConfig().then(() => {
+loadUiConfig().then(() => {
   setTimeout(() => { if (!shred.open) pullShredPending(); }, 150);
 });
+
+// ===== 翻译气泡：文本 / 文档 → 目标语种（源语言自动识别）→ 结果 =====
+// 所有请求都打到自建服务端（dpt-server），百度凭证只存在服务器 .env 里。
+const trBubble = document.getElementById('trBubble');
+const trClose = document.getElementById('trClose');
+const trSeg = document.getElementById('trSeg');
+const trModeText = document.getElementById('trModeText');
+const trModeDoc = document.getElementById('trModeDoc');
+const trLangs = document.getElementById('trLangs');
+const trTextWrap = document.getElementById('trTextWrap');
+const trInput = document.getElementById('trInput');
+const trDocWrap = document.getElementById('trDocWrap');
+const trDocName = document.getElementById('trDocName');
+const trDocPick = document.getElementById('trDocPick');
+const trDocHint = document.getElementById('trDocHint');
+const trRun = document.getElementById('trRun');
+const trRunFill = document.getElementById('trRunFill');
+const trRunLabel = document.getElementById('trRunLabel');
+const trRunPct = document.getElementById('trRunPct');
+const trStat = document.getElementById('trStat');
+const trActions = document.getElementById('trActions');
+const trStart = document.getElementById('trStart');
+const trResult = document.getElementById('trResult');
+const trResultText = document.getElementById('trResultText');
+const trCopy = document.getElementById('trCopy');
+const trCopyTip = document.getElementById('trCopyTip');
+const trRetry = document.getElementById('trRetry');
+const trDone = document.getElementById('trDone');
+const trDoneMsg = document.getElementById('trDoneMsg');
+const trOpenDir = document.getElementById('trOpenDir');
+const trAgain = document.getElementById('trAgain');
+
+const TR_W = 400;          // 与其它气泡一致：窗口宽 400（气泡 360 + 右侧边距）
+const TR_MAX_H = 508;      // 主窗口 620 扣掉底部偏移
+const TR_DOC_EXT = ['doc', 'docx', 'pdf', 'ppt', 'pptx', 'xls', 'xlsx', 'txt', 'html', 'htm', 'xml'];
+// 目标语种：与产品约定的 14 项一致；源语言一律自动检测
+const TR_LANGS = [
+  ['zh', '简体中文', 'Chinese (Simplified)'],
+  ['cht', '繁体中文', 'Chinese (Traditional)'],
+  ['en', '英语', 'English'],
+  ['vie', '越南语', 'Vietnamese'],
+  ['th', '泰语', 'Thai'],
+  ['ru', '俄语', 'Russian'],
+  ['jp', '日语', 'Japanese'],
+  ['pt', '葡萄牙语', 'Portuguese'],
+  ['spa', '西班牙语', 'Spanish'],
+  ['id', '印尼语', 'Indonesian'],
+  ['de', '德语', 'German'],
+  ['it', '意大利语', 'Italian'],
+  ['fra', '法语', 'French'],
+  ['kor', '韩语', 'Korean'],
+];
+
+const trState = {
+  open: false,
+  mode: 'text',      // 'text' | 'doc'
+  to: (window.I18N && I18N.isEn()) ? 'zh' : 'en',
+  docPath: '',
+  docName: '',
+  running: false,
+  text: '',
+  err: '',
+  progress: 0,
+  donePath: '',
+  pollTimer: 0,
+  lastH: 0,
+};
+
+function trExtOf(name) {
+  const s = String(name || '');
+  const i = s.lastIndexOf('.');
+  return i >= 0 ? s.slice(i + 1).toLowerCase() : '';
+}
+
+function trBuildLangs() {
+  const en = window.I18N ? I18N.isEn() : false;
+  trLangs.innerHTML = '';
+  TR_LANGS.forEach(([code, zh, enLabel]) => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (code === trState.to ? ' active' : '');
+    b.dataset.code = code;
+    b.textContent = en ? enLabel : zh;
+    b.addEventListener('click', () => {
+      if (trState.running) return;
+      trState.to = code;
+      trBuildLangs();
+    });
+    trLangs.appendChild(b);
+  });
+}
+
+function trStatText() {
+  if (trState.mode === 'text') {
+    const n = trInput.value.trim().length;
+    return n ? T('tr.chars', { n }) + ' · ' + T('tr.srcAuto') : T('tr.srcAuto');
+  }
+  if (trState.mode === 'doc') {
+    if (!trState.docPath) return T('tr.docHint');
+    return trExtOf(trState.docName).toUpperCase() + ' · ' + T('tr.srcAuto');
+  }
+  return '';
+}
+
+function trRender() {
+  const mode = trState.mode === 'doc' ? 'doc' : 'text';
+  trState.mode = mode;
+  // 滑块开关：只挪白色滑块 + 换下面的内容，不重排上面已经铺好的语种
+  trSeg.dataset.mode = mode;
+  trModeText.classList.toggle('active', mode === 'text');
+  trModeDoc.classList.toggle('active', mode === 'doc');
+
+  // 文本模式出结果后把输入框换成译文，避免「输入框 + 长译文」把气泡撑出可视区
+  const textSettled = mode === 'text' && !trState.running && (!!trState.text || !!trState.err);
+  trTextWrap.classList.toggle('hidden', mode !== 'text' || textSettled);
+  trActions.classList.toggle('hidden', textSettled);
+  trDocWrap.classList.toggle('hidden', mode !== 'doc');
+  trDocName.textContent = trState.docName || T('tr.docNone');
+  trDocPick.disabled = trState.running;
+  trDocPick.textContent = T('tr.pick');
+  trInput.disabled = trState.running;
+  trInput.placeholder = T('tr.placeholder');
+
+  trStart.disabled = trState.running || (trState.mode === 'text' ? !trInput.value.trim() : !trState.docPath);
+  trStart.textContent = trState.running
+    ? (trState.mode === 'doc' ? T('tr.uploading') : T('tr.translating'))
+    : T('tr.start');
+  trStat.textContent = trStatText();
+
+  // 进度条：文档翻译才有（异步任务），文本翻译只在按钮上转文案
+  const showRun = trState.running && trState.mode === 'doc';
+  trRun.classList.toggle('hidden', !showRun);
+  if (showRun) {
+    const p = Math.max(0, Math.min(100, trState.progress || 0));
+    trRunFill.style.width = p + '%';
+    trRunPct.textContent = p + '%';
+    trRunLabel.textContent = T('tr.waiting');
+  }
+
+  // 文本结果 / 错误
+  const hasText = trState.mode === 'text' && (!!trState.text || !!trState.err);
+  trResult.classList.toggle('hidden', !hasText);
+  if (hasText) {
+    trResultText.textContent = trState.err || trState.text;
+    trResultText.style.color = trState.err ? '#d9534f' : '#333';
+    trCopy.classList.toggle('hidden', !!trState.err || !trState.text);
+  }
+
+  // 文档完成
+  const done = trState.mode === 'doc' && !!trState.donePath;
+  trDone.classList.toggle('hidden', !done);
+  if (done) trDoneMsg.textContent = T('tr.done');
+}
+
+async function trLayout() {
+  if (!trState.open) return;
+  clearTimeout(trBubble._hideTimer);
+  trBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(TR_MAX_H, Math.max(160, trBubble.offsetHeight));
+  trState.lastH = h;
+  await resizeNow(TR_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (trState.open) bubbleShow(trBubble);
+  });
+}
+
+async function openTrPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('tr');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+  trState.open = true;
+  // 没有未完成的任务时把上一次的译文/错误清掉，回到可输入状态（模式保持上次的）
+  if (!trState.running) {
+    trState.err = '';
+    trState.text = '';
+    trState.donePath = '';
+  }
+  trBuildLangs();
+  trRender();
+  await trLayout();
+}
+
+function hideTrPanel() {
+  if (!trState.open) return;
+  trState.open = false;
+  bubbleHide(trBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+function trReset() {
+  clearTimeout(trState.pollTimer);
+  trState.running = false;
+  trState.text = '';
+  trState.err = '';
+  trState.donePath = '';
+  trState.progress = 0;
+  if (trState.mode === 'doc') {
+    trState.docPath = '';
+    trState.docName = '';
+  } else {
+    trInput.value = '';
+  }
+  trRender();
+  trLayout();
+}
+
+async function trPickDoc() {
+  let list;
+  trPickerOpen = true;
+  try {
+    list = await invoke('tr_pick');
+  } catch (err) {
+    console.error('选择文件失败', err);
+    return;
+  } finally {
+    // 选择框是独立窗口，关掉的那一下也算「点到球外面」，留一段静默期
+    trPickerOpen = false;
+    trSuppressUntil = Date.now() + 1500;
+  }
+  if (!list || !list.length) return;
+  {
+    const path = list[0];
+    const name = path.split(/[\\/]/).pop() || path;
+    const ext = trExtOf(name);
+    if (!TR_DOC_EXT.includes(ext)) {
+      trState.err = T('tr.unsupported', { ext: ext || '?' });
+      trState.mode = 'doc';
+      trRender();
+      await trLayout();
+      return;
+    }
+    trState.docPath = path;
+    trState.docName = name;
+    trState.err = '';
+    trState.donePath = '';
+    trRender();
+    await trLayout();
+  }
+}
+
+async function trRunText() {
+  const text = trInput.value.trim();
+  if (!text) return;
+  trState.running = true;
+  trState.text = '';
+  trState.err = '';
+  trRender();
+  await trLayout();
+  try {
+    const r = await invoke('tr_text', { text, to: trState.to });
+    if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.noResult'));
+    if (!r.text) throw new Error(T('tr.noResult'));
+    trState.text = r.text;
+  } catch (err) {
+    trState.err = String(err && err.message ? err.message : err);
+  } finally {
+    trState.running = false;
+    trRender();
+    await trLayout();
+  }
+}
+
+async function trPoll(requestId) {
+  const step = () => new Promise((resolve) => {
+    trState.pollTimer = setTimeout(resolve, 1500);
+  });
+  // 最多等 30 分钟（百度侧大文档解析会久一点）
+  for (let i = 0; i < 1200; i++) {
+    await step();
+    if (!trState.running) return;
+    const s = await invoke('tr_status', { requestId });
+    if (!s || s.ok !== true) throw new Error((s && s.message) || T('tr.fail'));
+    if (s.status === 1) {
+      trState.progress = 96;
+      trRender();
+      const d = await invoke('tr_download', {
+        requestId,
+        name: trState.docName || 'file',
+        format: s.format || '',
+      });
+      if (!d || d.ok !== true) throw new Error((d && d.message) || T('tr.fail'));
+      trState.donePath = d.path || '';
+      trState.progress = 100;
+      return;
+    }
+    if (s.status === 2) throw new Error(s.reason || T('tr.fail'));
+    trState.progress = Math.min(90, (trState.progress || 10) + 4);
+    trRender();
+  }
+  throw new Error(T('tr.fail'));
+}
+
+async function trRunDoc() {
+  if (!trState.docPath) return;
+  trState.running = true;
+  trState.err = '';
+  trState.donePath = '';
+  trState.progress = 8;
+  trRender();
+  await trLayout();
+  try {
+    const r = await invoke('tr_doc', { path: trState.docPath, to: trState.to });
+    if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.fail'));
+    if (!r.requestId) throw new Error(T('tr.fail'));
+    trState.progress = 12;
+    trRender();
+    await trPoll(String(r.requestId));
+  } catch (err) {
+    trState.err = String(err && err.message ? err.message : err);
+  } finally {
+    trState.running = false;
+    trRender();
+    await trLayout();
+  }
+}
+
+trModeText.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (trState.running || trState.mode === 'text') return;
+  trState.mode = 'text';
+  trState.err = '';
+  trState.donePath = '';
+  trRender();
+  trLayout();
+  setTimeout(() => trInput.focus(), 60);
+});
+
+trModeDoc.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (trState.running || trState.mode === 'doc') return;
+  trState.mode = 'doc';
+  trState.err = '';
+  trState.text = '';
+  trState.donePath = '';
+  trRender();
+  trLayout();
+});
+
+trClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideTrPanel();
+});
+
+trDocPick.addEventListener('click', (e) => {
+  e.stopPropagation();
+  trPickDoc();
+});
+
+trInput.addEventListener('input', () => {
+  trStart.disabled = trState.running || !trInput.value.trim();
+  trStat.textContent = trStatText();
+});
+
+trStart.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (trState.running) return;
+  if (trState.mode === 'text') {
+    if (!trInput.value.trim()) return;
+    trRunText();
+  } else if (trState.mode === 'doc') {
+    if (!trState.docPath) return;
+    trRunDoc();
+  }
+});
+
+trCopy.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  try {
+    await navigator.clipboard.writeText(trState.text || '');
+    trCopyTip.textContent = T('tr.copied');
+    setTimeout(() => { trCopyTip.textContent = ''; }, 1500);
+  } catch (err) {
+    console.error('复制失败', err);
+  }
+});
+
+trRetry.addEventListener('click', (e) => {
+  e.stopPropagation();
+  trState.text = '';
+  trState.err = '';
+  trRender();
+  trLayout();
+  setTimeout(() => trInput.focus(), 60);
+});
+
+trAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  trReset();
+});
+
+trOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('tr_open_outdir').catch((err) => console.error('打开临时文件夹失败', err));
+});
+
+window.__TAURI__.event.listen('tr-open', () => { openTrPanel(); });
+
+// ===== 今日待办：球边气泡（月历选日 + 当日清单），数据存服务端 =====
+// 不做独立窗口：Windows 上从同步命令里 build() 一个 WebView2 窗口会把主线程消息泵堵死，
+// 表现就是「点一下应用整体卡死」。这里和文档工具 / 文件查找一样，全部在球边气泡里完成。
+// 身份用本机激活码，接口在 dpt-server 的 /api/todo/*，今天之前的日期只读（服务端同样拒）。
+
+const todoBubble = document.getElementById('todoBubble');
+const todoClose = document.getElementById('todoClose');
+const todoGrid = document.getElementById('todoGrid');
+const todoMonth = document.getElementById('todoMonth');
+const todoPrev = document.getElementById('todoPrev');
+const todoNext = document.getElementById('todoNext');
+const todoDayLabel = document.getElementById('todoDayLabel');
+const todoDayStat = document.getElementById('todoDayStat');
+const todoList = document.getElementById('todoList');
+const todoAddRow = document.getElementById('todoAddRow');
+const todoInput = document.getElementById('todoInput');
+const todoAddBtn = document.getElementById('todoAddBtn');
+const todoHint = document.getElementById('todoHint');
+const todoFloatOn = document.getElementById('todoFloatOn');
+
+const TODO_W = 400;         // 窗口宽：气泡 360 + 右侧边距
+const TODO_MAX_H = 508;     // 与其他面板一致：主窗口 620 减掉 112 的底部偏移
+const TODO_MAX_LEN = 200;   // 单条上限，和服务端 VARCHAR(500) 留足余量
+
+const TODO_WD_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+const TODO_WD_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+function todoTodayStr() {
+  return todoYmd(new Date());
+}
+
+let todoReloadTimer = 0;
+
+/// 合并短时间内的多次刷新请求（本地操作与 todo-changed 事件都会触发）
+function todoReloadSoon(delay = 60) {
+  clearTimeout(todoReloadTimer);
+  todoReloadTimer = setTimeout(() => {
+    todoReloadTimer = 0;
+    todoLoadMonth();
+  }, delay);
+}
+
+function todoItemsOf(day) {
+  return todo.items.filter((it) => it.day === day);
+}
+
+async function todoLoadMonth() {
+  if (!todo.open) return;
+  const seq = ++todo.reqSeq;
+  const month = todo.month;
+  const [y, m] = month.split('-').map(Number);
+  const from = `${month}-01`;
+  const to = `${month}-${String(new Date(y, m, 0).getDate()).padStart(2, '0')}`;
+  todo.loading = true;
+  try {
+    const list = await invoke('todo_list', { from, to });
+    if (seq !== todo.reqSeq || !todo.open) return;
+    todo.items = (list || []).map((it) => ({
+      id: Number(it.id),
+      day: String(it.day || '').slice(0, 10),
+      content: String(it.content || ''),
+      done: !!it.done,
+    }));
+    todo.err = '';
+  } catch (err) {
+    if (seq !== todo.reqSeq || !todo.open) return;
+    todo.err = T('todo.loadFailed', { err: String(err) });
+  } finally {
+    if (seq === todo.reqSeq) {
+      todo.loading = false;
+      if (todo.open) { todoRender(); todoLayout(); }
+    }
+  }
+}
+
+function todoItemEl(item, readonly) {
+  const row = document.createElement('div');
+  row.className = 'todo-item' + (item.done ? ' done' : '');
+
+  // 圆形勾选：未完成是空心圈，完成是蓝底实心勾 + 灰字删除线
+  const check = document.createElement('button');
+  check.type = 'button';
+  check.className = 'todo-check';
+  check.textContent = '✓';
+  check.title = item.done ? T('todo.undo') : T('todo.done');
+  if (readonly) {
+    check.disabled = true;
+  } else {
+    check.addEventListener('click', (e) => {
+      e.stopPropagation();
+      todoToggle(item);
+    });
+  }
+
+  const text = document.createElement('span');
+  text.className = 'todo-text';
+  text.textContent = item.content;
+
+  row.append(check, text);
+
+  if (!readonly) {
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'todo-del';
+    del.textContent = '×';
+    del.title = T('todo.delete');
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      todoRemove(item);
+    });
+    row.appendChild(del);
+  }
+  return row;
+}
+
+function todoRender() {
+  const en = window.I18N.isEn();
+  todo.today = todoTodayStr();
+
+  // 月份标题
+  const [yy, mm] = todo.month.split('-').map(Number);
+  todoMonth.textContent = T('todo.month', { y: yy, m: en ? String(mm).padStart(2, '0') : mm });
+
+  // 月历：周一开头，6 行内排满；有内容的日期点一个小圆点
+  const offset = (new Date(yy, mm - 1, 1).getDay() + 6) % 7;
+  const total = new Date(yy, mm, 0).getDate();
+  const cells = document.createDocumentFragment();
+  for (let i = 0; i < offset; i++) {
+    const blank = document.createElement('button');
+    blank.type = 'button';
+    blank.className = 'todo-cell blank';
+    blank.disabled = true;
+    cells.appendChild(blank);
+  }
+  for (let d = 1; d <= total; d++) {
+    const dayStr = `${todo.month}-${String(d).padStart(2, '0')}`;
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className = 'todo-cell';
+    cell.dataset.day = dayStr;
+    cell.textContent = String(d);
+    if (dayStr === todo.today) cell.classList.add('today');
+    if (dayStr === todo.day) cell.classList.add('sel');
+    if (todoItemsOf(dayStr).length) {
+      const dot = document.createElement('span');
+      dot.className = 'dot';
+      cell.appendChild(dot);
+    }
+    cells.appendChild(cell);
+  }
+  todoGrid.replaceChildren(cells);
+
+  // 当日标题 + 统计
+  const [dy, dm, dd] = todo.day.split('-').map(Number);
+  const wd = new Date(dy, dm - 1, dd).getDay();
+  const wdName = en ? TODO_WD_EN[wd] : TODO_WD_ZH[wd];
+  todoDayLabel.textContent = todo.day === todo.today
+    ? T('todo.dayLabelToday', { m: dm, d: dd, wd: wdName })
+    : T('todo.dayLabel', { m: dm, d: dd, wd: wdName });
+
+  const dayItems = todoItemsOf(todo.day);
+  const doneCount = dayItems.filter((it) => it.done).length;
+  todoDayStat.textContent = dayItems.length
+    ? T('todo.stat', { total: dayItems.length, done: doneCount })
+    : '';
+
+  // 当日清单：过去的日子只读，不给勾选 / 删除
+  const past = todo.day < todo.today;
+  const rows = document.createDocumentFragment();
+  if (!dayItems.length) {
+    const empty = document.createElement('div');
+    empty.className = 'todo-empty';
+    empty.textContent = past
+      ? T('todo.emptyPast')
+      : (todo.day === todo.today ? T('todo.empty') : T('todo.emptyFuture'));
+    rows.appendChild(empty);
+  } else {
+    dayItems.forEach((it) => rows.appendChild(todoItemEl(it, past)));
+  }
+  todoList.replaceChildren(rows);
+
+  // 添加行 / 提示
+  todoAddRow.classList.toggle('hidden', past);
+  todoFloatOn.checked = todo.float;
+  if (todo.err) todoHint.textContent = todo.err;
+  else if (past) todoHint.textContent = T('todo.pastReadonly');
+  else if (todo.loading) todoHint.textContent = T('todo.loading');
+  else todoHint.textContent = '';
+}
+
+async function todoLayout() {
+  clearTimeout(todoBubble._hideTimer);
+  todoBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(TODO_MAX_H, Math.max(180, todoBubble.offsetHeight));
+  todo.lastH = h;
+  await resizeNow(TODO_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (todo.open) bubbleShow(todoBubble);
+  });
+}
+
+async function openTodoPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('todo');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+
+  todo.open = true;
+  todo.err = '';
+  todo.loading = true;
+  todo.items = [];
+  // 没手动选过日子才落到今天；选过的（含翻到别的月）关掉再开要停在原处
+  const todayStr = todoTodayStr();
+  todo.today = todayStr;
+  if (!todo.picked || !todo.day) {
+    todo.day = todayStr;
+    todo.month = todayStr.slice(0, 7);
+  } else {
+    todo.month = todo.day.slice(0, 7) || todayStr.slice(0, 7);
+  }
+  try {
+    const cfg = await invoke('config_get');
+    if (cfg) todo.float = !!cfg.todoFloat;
+  } catch (err) {
+    console.error('读取待办悬浮配置失败', err);
+  }
+  if (!todo.open) return;
+  todoRender();
+  await todoLayout();
+  todoLoadMonth();
+}
+
+function hideTodoPanel() {
+  if (!todo.open) return;
+  todo.open = false;
+  todo.err = '';
+  clearTimeout(todoReloadTimer);
+  todoReloadTimer = 0;
+  bubbleHide(todoBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+function todoShiftMonth(delta) {
+  const [y, m] = todo.month.split('-').map(Number);
+  const d = new Date(y, m - 1 + delta, 1);
+  todo.month = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+  // 选中的日子不在新月份里就落到 1 号，避免清单和日历对不上
+  if (!todo.day.startsWith(todo.month)) todo.day = `${todo.month}-01`;
+  todo.picked = true;
+  todo.err = '';
+  todoRender();
+  todoLayout();
+  todoLoadMonth();
+}
+
+function todoGoToday() {
+  const next = todoTodayStr();
+  const monthChanged = next.slice(0, 7) !== todo.month;
+  todo.day = next;
+  todo.month = next.slice(0, 7);
+  todo.picked = false;   // 回到今天 = 回到默认视图，之后再打开都跟今天走
+  todo.err = '';
+  todoRender();
+  todoLayout();
+  if (monthChanged) todoLoadMonth();
+}
+
+async function todoToggle(item) {
+  if (todo.day < todoTodayStr()) return;
+  const next = !item.done;
+  try {
+    await invoke('todo_update', { id: item.id, done: next });
+    item.done = next;
+    todoRender();
+    todoLayout();
+  } catch (err) {
+    todoHint.textContent = T('todo.updateFailed', { err: String(err) });
+  }
+}
+
+async function todoAdd() {
+  const text = todoInput.value.trim();
+  if (!text) {
+    todoHint.textContent = T('todo.needText');
+    todoInput.focus();
+    return;
+  }
+  if (text.length > TODO_MAX_LEN) {
+    todoHint.textContent = T('todo.tooLong');
+    return;
+  }
+  todoAddBtn.disabled = true;
+  try {
+    await invoke('todo_add', { day: todo.day, content: text });
+    todoInput.value = '';
+    todoHint.textContent = '';
+    todoReloadSoon(0);
+  } catch (err) {
+    todoHint.textContent = T('todo.addFailed', { err: String(err) });
+  } finally {
+    todoAddBtn.disabled = false;
+  }
+}
+
+async function todoRemove(item) {
+  try {
+    await invoke('todo_delete', { id: item.id });
+    todo.items = todo.items.filter((it) => it.id !== item.id);
+    todoRender();
+    todoLayout();
+  } catch (err) {
+    todoHint.textContent = T('todo.deleteFailed', { err: String(err) });
+  }
+}
+
+async function todoSetFloat(on) {
+  try {
+    await invoke('todo_float_set', { on });
+    todo.float = on;
+    todoHint.textContent = '';
+  } catch (err) {
+    todo.float = !on;
+    todoFloatOn.checked = !on;
+    todoHint.textContent = T('todo.floatFailed', { err: String(err) });
+  }
+}
+
+todoClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideTodoPanel();
+});
+
+todoPrev.addEventListener('click', (e) => {
+  e.stopPropagation();
+  todoShiftMonth(-1);
+});
+
+todoNext.addEventListener('click', (e) => {
+  e.stopPropagation();
+  todoShiftMonth(1);
+});
+
+todoMonth.addEventListener('click', (e) => {
+  e.stopPropagation();
+  todoGoToday();
+});
+
+todoGrid.addEventListener('click', (e) => {
+  const cell = e.target.closest('.todo-cell');
+  if (!cell || cell.classList.contains('blank')) return;
+  e.stopPropagation();
+  const day = cell.dataset.day;
+  if (!day || day === todo.day) return;
+  todo.day = day;
+  todo.picked = true;
+  todo.err = '';
+  todoRender();
+  todoLayout();
+});
+
+todoAddBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  todoAdd();
+});
+
+todoInput.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    todoAdd();
+  }
+});
+
+todoFloatOn.addEventListener('change', (e) => {
+  e.stopPropagation();
+  todoSetFloat(todoFloatOn.checked);
+});
+
+// 菜单打开（Rust 侧只 emit，不建窗口）；后端变了 / 跨过 0 点也在这里同步
+try {
+  window.__TAURI__.event.listen('todo-open', () => { openTodoPanel(); });
+  window.__TAURI__.event.listen('todo-changed', () => {
+    if (todo.open) todoReloadSoon(30);
+  });
+  window.__TAURI__.event.listen('todo-float-changed', (e) => {
+    todo.float = !!e.payload;
+    if (todo.open) { todoRender(); todoLayout(); }
+  });
+  window.__TAURI__.event.listen('todo-day-changed', (e) => {
+    // 跨过 0 点：原来选中的「今天」跟着走到新的一天
+    const next = typeof e.payload === 'string' ? e.payload : todoTodayStr();
+    const wasToday = todo.day === todo.today || !todo.picked;
+    todo.today = next;
+    if (wasToday) {
+      todo.day = next;
+      todo.picked = false;
+      if (next.slice(0, 7) !== todo.month) {
+        todo.month = next.slice(0, 7);
+        todoLoadMonth();
+      }
+    }
+    if (todo.open) { todoRender(); todoLayout(); }
+  });
+} catch (err) {
+  console.error('待办事件监听注册失败', err);
+}
 

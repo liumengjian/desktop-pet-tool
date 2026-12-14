@@ -22,6 +22,7 @@
     <button class="tab active" data-tab="junk" data-i18n="disk.tab.junk">垃圾清理</button>
     <button class="tab" data-tab="large" data-i18n="disk.tab.large">大文件</button>
     <button class="tab" data-tab="cdrive" data-i18n="disk.tab.cdrive">C 盘专清</button>
+    <button class="tab" data-tab="startup" data-i18n="disk.tab.startup">启动项管理</button>
   </nav>
 
   <main class="content">
@@ -166,6 +167,26 @@
             <div class="empty" data-i18n="disk.c.appEmpty">还没有扫描应用列表。</div>
           </div>
         </div>
+      </div>
+    </section>
+
+    <!-- 启动项管理 -->
+    <section id="panelStartup" class="panel hidden">
+      <div class="toolbar">
+        <span id="startupMeta" class="meta"></span>
+        <div class="toolbar-actions">
+          <button id="startupScan" class="btn primary" data-i18n="disk.startup.scan">扫描启动项</button>
+        </div>
+      </div>
+      <div class="notice" data-i18n="disk.startup.hint">禁用只会把启动项标记为关闭（与任务管理器一致），不会删除注册表项或快捷方式，随时可以重新启用。</div>
+
+      <div class="list-head startup-head">
+        <span data-i18n="disk.startup.item">启动项</span>
+        <span data-i18n="disk.startup.source">来源</span>
+        <span data-i18n="disk.startup.actions">操作</span>
+      </div>
+      <div id="startupList" class="scroll list">
+        <div class="empty" data-i18n="disk.startup.emptyHint">点「扫描启动项」查看当前开机自启的程序。</div>
       </div>
     </section>
   </main>

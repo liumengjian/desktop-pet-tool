@@ -52,6 +52,8 @@
     componentBytes: null,
     cache: null,
     cacheSel: {},
+    startup: null,
+    startupBusy: false,
     apps: [],
     appSizes: {},
     appBusy: {},
@@ -139,7 +141,7 @@
 
   // ---------- 标签页 ----------
   function activateTab(tab, force) {
-    tab = tab === 'large' || tab === 'cdrive' ? tab : 'junk';
+    tab = tab === 'large' || tab === 'cdrive' || tab === 'startup' ? tab : 'junk';
     if (S.tab === tab && !force) return;
     S.tab = tab;
     document.querySelectorAll('.tab').forEach(function (el) {
@@ -148,7 +150,12 @@
     $('#panelJunk').classList.toggle('hidden', tab !== 'junk');
     $('#panelLarge').classList.toggle('hidden', tab !== 'large');
     $('#panelC').classList.toggle('hidden', tab !== 'cdrive');
+    $('#panelStartup').classList.toggle('hidden', tab !== 'startup');
     if (tab === 'cdrive') renderC();
+    if (tab === 'startup') {
+      renderStartup();
+      if (!S.startup && !S.startupBusy) scanStartup();
+    }
   }
 
   document.querySelectorAll('.tab').forEach(function (el) {
@@ -1126,6 +1133,143 @@
     }
   }
 
+  // ---------- 启动项 ----------
+  var STARTUP_LEVELS = {
+    keep: 'disk.startup.level.keep',
+    optional: 'disk.startup.level.optional',
+    off: 'disk.startup.level.off',
+  };
+
+  function startupSourceText(item) {
+    var key = 'disk.startup.source.' + item.source;
+    var val = t(key);
+    return val === key ? item.source : val;
+  }
+
+  function startupReasonText(item) {
+    if (item.missing) return t('disk.startup.reason.broken');
+    var key = 'disk.startup.reason.' + item.reason;
+    var val = t(key);
+    return val === key ? '' : val;
+  }
+
+  function renderStartup() {
+    var list = $('#startupList');
+    if (!list) return;
+    if (!S.startup) {
+      list.innerHTML = '<div class="empty">' + esc(t('disk.startup.emptyHint')) + '</div>';
+      $('#startupMeta').textContent = S.startupBusy ? t('disk.startup.scanning') : '';
+      return;
+    }
+    var items = S.startup.items || [];
+    var sys = items.filter(function (i) { return i.system; }).length;
+    var keep = items.filter(function (i) { return i.level === 'keep'; }).length;
+    var off = items.filter(function (i) { return !i.enabled; }).length;
+    $('#startupMeta').textContent = t('disk.startup.meta', {
+      n: fmtNum(items.length), sys: fmtNum(sys), keep: fmtNum(keep), off: fmtNum(off)
+    });
+    if (!items.length) {
+      list.innerHTML = '<div class="empty">' + esc(t('disk.startup.none')) + '</div>';
+      return;
+    }
+    var canToggleAll = !S.startupBusy;
+    list.innerHTML = items.map(function (it) {
+      var badges = '';
+      if (it.system) {
+        badges += '<span class="badge small sys">' + esc(t('disk.startup.badge.system')) + '</span>';
+      }
+      var levelKey = STARTUP_LEVELS[it.level] || STARTUP_LEVELS.optional;
+      var levelCls = it.level === 'keep' ? ' good' : (it.level === 'off' ? ' danger' : '');
+      badges += '<span class="badge small' + levelCls + '" title="' + esc(startupReasonText(it)) + '">' +
+        esc(t(levelKey)) + '</span>';
+      if (it.missing) {
+        badges += '<span class="badge small danger">' + esc(t('disk.startup.badge.missing')) + '</span>';
+      }
+      badges += '<span class="badge small ' + (it.enabled ? 'on' : 'off') + '">' +
+        esc(t(it.enabled ? 'disk.startup.enabled' : 'disk.startup.disabled')) + '</span>';
+      if (it.needsAdmin && !S.admin) {
+        badges += '<span class="badge small warn">' + esc(t('disk.badge.admin')) + '</span>';
+      }
+      var meta = [it.publisher, it.desc].filter(Boolean).join(' · ');
+      var path = it.exe || it.command || '';
+      var locked = (it.needsAdmin && !S.admin) || !canToggleAll;
+      return '<div class="startup-row' + (it.enabled ? '' : ' disabled') + '">' +
+        '<div class="startup-main">' +
+        '<div class="startup-name"><span class="startup-title" title="' + esc(it.name) + '">' +
+        esc(it.name) + '</span>' + badges + '</div>' +
+        (meta ? '<div class="startup-extra" title="' + esc(meta) + '">' + esc(meta) + '</div>' : '') +
+        '<div class="startup-path" title="' + esc(path) + '">' + esc(path) + '</div>' +
+        '</div>' +
+        '<div class="startup-source" title="' + esc(startupSourceText(it)) + '">' +
+        esc(startupSourceText(it)) + '</div>' +
+        '<div class="startup-actions">' +
+        '<button class="btn ghost startup-toggle" data-id="' + esc(it.id) + '" data-enable="' +
+        (it.enabled ? '0' : '1') + '"' + (locked ? ' disabled' : '') + '>' +
+        esc(t(it.enabled ? 'disk.startup.disable' : 'disk.startup.enable')) + '</button>' +
+        (it.exe ? '<button class="link startup-reveal" data-path="' + esc(it.exe) + '">' +
+          esc(t('disk.reveal')) + '</button>' : '') +
+        '</div></div>';
+    }).join('');
+
+    list.querySelectorAll('.startup-toggle').forEach(function (el) {
+      el.addEventListener('click', function () {
+        toggleStartup(el.getAttribute('data-id'), el.getAttribute('data-enable') === '1');
+      });
+    });
+    list.querySelectorAll('.startup-reveal').forEach(function (el) {
+      el.addEventListener('click', function () {
+        invoke('cleanup_reveal', { path: el.getAttribute('data-path') }).catch(function (e) {
+          toast(t('disk.toast.failed', { err: String(e) }));
+        });
+      });
+    });
+  }
+
+  async function scanStartup() {
+    if (S.startupBusy) return;
+    S.startupBusy = true;
+    $('#startupScan').disabled = true;
+    $('#startupMeta').textContent = t('disk.startup.scanning');
+    renderStartup();
+    try {
+      S.startup = await invoke('startup_scan');
+    } catch (e) {
+      toast(t('disk.toast.failed', { err: String(e) }), 5200);
+    } finally {
+      S.startupBusy = false;
+      $('#startupScan').disabled = false;
+      renderStartup();
+    }
+  }
+
+  async function toggleStartup(id, enable) {
+    if (S.startupBusy) return;
+    var item = ((S.startup && S.startup.items) || []).filter(function (i) {
+      return i.id === id;
+    })[0];
+    if (!item) return;
+    if (item.needsAdmin && !S.admin) {
+      toast(t('disk.toast.needAdmin'), 4200);
+      return;
+    }
+    var body = t(enable ? 'disk.startup.confirmEnable' : 'disk.startup.confirmDisable', { name: item.name });
+    if (!(await askConfirm(t('disk.startup.confirmTitle'), body))) return;
+
+    S.startupBusy = true;
+    renderStartup();
+    try {
+      S.startup = await invoke('startup_set', { id: id, enable: enable });
+      toast(t(enable ? 'disk.startup.enabledToast' : 'disk.startup.disabledToast', {
+        name: item.name
+      }), 3200);
+    } catch (e) {
+      toast(t('disk.toast.failed', { err: String(e) }), 5200);
+    } finally {
+      S.startupBusy = false;
+      renderStartup();
+    }
+  }
+
   // ---------- 进度事件 ----------
   function listenProgress() {
     window.__TAURI__.event.listen('cleanup-progress', function (ev) {
@@ -1231,6 +1375,7 @@
     $('#cTargetDrive').addEventListener('change', renderApps);
     $('#cCacheScan').addEventListener('click', scanCache);
     $('#cCacheClean').addEventListener('click', cleanCache);
+    $('#startupScan').addEventListener('click', scanStartup);
 
     $('#elevateBtn').addEventListener('click', async function () {
       toast(t('disk.toast.elevating'), 4000);

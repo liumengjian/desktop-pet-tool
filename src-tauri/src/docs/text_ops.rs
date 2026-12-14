@@ -211,6 +211,36 @@ fn table_rows(tbl: &str) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// 表格原始单元格文本，保留单元格内的换行。
+/// 分房表这类「一个单元格塞多个字段」的表要靠换行拆字段，所以不能像 table_rows 那样拍平：
+/// 单元格里的 <w:br> 和「独立段落」都当换行处理（不同社的模板两种写法都有）。
+pub(crate) fn docx_table_cells(xml: &str) -> Vec<Vec<Vec<String>>> {
+    let (_, tables) = split_tables(xml);
+    tables
+        .into_iter()
+        .map(|tbl| {
+            blocks(tbl, "<w:tr", "</w:tr>")
+                .into_iter()
+                .map(|row| {
+                    blocks(row, "<w:tc", "</w:tc>")
+                        .into_iter()
+                        .map(|cell| {
+                            cell.split("</w:p>")
+                                .map(runs_text)
+                                .filter(|line| !line.trim().is_empty())
+                                .collect::<Vec<String>>()
+                                .join("\n")
+                                .replace('\r', "")
+                                .trim()
+                                .to_string()
+                        })
+                        .collect::<Vec<String>>()
+                })
+                .collect::<Vec<Vec<String>>>()
+        })
+        .collect()
+}
+
 fn docx_blocks(xml: &str) -> Vec<Block> {
     let (clean, tables) = split_tables(xml);
     let mut out = Vec::new();

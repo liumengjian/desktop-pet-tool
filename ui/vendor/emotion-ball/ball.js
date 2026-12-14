@@ -132,18 +132,22 @@
 
     var defs = el('defs', {});
     var grad = el('radialGradient', { id: id + 'g', cx: '38%', cy: '32%', r: '75%' });
+    /* stopH 是自定义体色时的镜面高光：默认透明（不影响原有配色），
+       换成任意体色后打开，避免纯色球看起来像一块平板 */
+    var stopH = el('stop', { offset: '0%', 'stop-opacity': '0' });
     var stopA = el('stop', { offset: '0%' });
     var stopB = el('stop', { offset: '62%' });
     var stopC = el('stop', { offset: '100%' });
-    grad.appendChild(stopA); grad.appendChild(stopB); grad.appendChild(stopC);
+    grad.appendChild(stopH); grad.appendChild(stopA); grad.appendChild(stopB); grad.appendChild(stopC);
     defs.appendChild(grad);
+
     svg.appendChild(defs);
 
     var fxBack = el('g', { 'pointer-events': 'none' });
     svg.appendChild(fxBack);
 
     var bodyG = el('g', {});
-    var head = el('path', { d: ringPath(headRing), fill: 'url(#' + id + 'g)', stroke: 'none', 'stroke-width': '2' });
+    var head = el('path', { id: id + 'h', d: ringPath(headRing), fill: 'url(#' + id + 'g)', stroke: 'none', 'stroke-width': '2' });
     bodyG.appendChild(head);
 
     function buildEye(k) {
@@ -357,13 +361,22 @@
     /* ---- 状态缓存 ---- */
     var curBodyColor = null;
     var curSketch = -1;
+    var curStrong = null;
 
-    function setBodyColor(color) {
-      if (color === curBodyColor) return;
+    /* strong=true：自定义体色。原配色只有「亮 22% / 体色 / 暗 12%」三段，
+       换成中深色后明暗差太小，球会看着像一块纯色圆片；这时加一枚镜面高光
+       （stops: 高光 → 亮 → 体色 → 暗）并把暗部压深，任何颜色都能看出球面。 */
+    function setBodyColor(color, strong) {
+      strong = !!strong;
+      if (color === curBodyColor && strong === curStrong) return;
       curBodyColor = color;
-      stopA.setAttribute('stop-color', shade(color, 0.22));
+      curStrong = strong;
+      stopH.setAttribute('stop-color', shade(color, 0.62));
+      stopH.setAttribute('stop-opacity', strong ? '1' : '0');
+      stopA.setAttribute('offset', strong ? '20%' : '0%');
+      stopA.setAttribute('stop-color', shade(color, strong ? 0.26 : 0.22));
       stopB.setAttribute('stop-color', color);
-      stopC.setAttribute('stop-color', shade(color, -0.12));
+      stopC.setAttribute('stop-color', shade(color, strong ? -0.22 : -0.12));
       if (curSketch > 0.5) head.setAttribute('stroke', shade(color, -0.6));
     }
 
@@ -430,7 +443,7 @@
         ' rotate(' + r2(b.rotate || 0) + ')' +
         ' scale(' + r2(b.scale) + ')' +
         ' translate(' + r2(-HEAD_C) + ' ' + r2(-HEAD_C) + ')');
-      setBodyColor(b.color);
+      setBodyColor(b.color, b.strong);
 
       if (sketch !== curSketch) {
         curSketch = sketch;

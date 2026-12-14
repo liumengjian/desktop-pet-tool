@@ -327,7 +327,7 @@
     this._gaze = { x: 0, y: 0, tx: 0, ty: 0 };
     this._style = { sketch: 0 };
     this._theme = opts.color
-      ? { body: opts.color, eyes: opts.eyeColor || '#FFFFFF' }
+      ? { body: opts.color, eyes: opts.eyeColor || DEFAULT_EYE.color }
       : null;
     this._eyeScale = opts.eyeScale || 1;
     this._lastTick = 0;
@@ -400,6 +400,14 @@
 
     get emotionId() { return this._def ? this._def.id : null; },
     get touring() { return this._touring; },
+
+    /* ---------- 运行时换主题色（不重建实例，下一帧生效） ----------
+     * color 为空时回到配置自带体色；eyeColor 不给就用默认深色眼睛。 */
+    setTheme: function (color, eyeColor) {
+      this._theme = color ? { body: color, eyes: eyeColor || DEFAULT_EYE.color } : null;
+      if (!this._active) this.renderStatic();
+      return this;
+    },
 
     /* ---------- 核心：切换表情（含兜底） ---------- */
     setEmotion: function (id, o) {
@@ -743,6 +751,8 @@
         if (pose.left.color === DEFAULT_EYE.color) pose.left.color = this._theme.eyes;
         if (pose.right.color === DEFAULT_EYE.color) pose.right.color = this._theme.eyes;
       }
+      // 换了体色就让渲染层加强明暗（镜面高光 + 更深的暗部），否则纯色球会显得扁
+      pose.body.strong = !!this._theme;
 
       /* 开合度 = 配置基础值 × 眨眼弹簧（弹簧可过冲到 1.08） */
       var openS = clamp(this._open.x, 0.02, 1.5);

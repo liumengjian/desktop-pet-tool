@@ -9,6 +9,7 @@
 
 pub mod image_ops;
 pub mod office_ops;
+pub mod date_fix;
 pub mod office_write;
 pub mod doc_binary;
 pub mod from_pdf;

@@ -5,7 +5,7 @@ use clipboard_rs::{Clipboard, ClipboardContext};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tauri::menu::{
@@ -19,8 +19,9 @@ use percent_encoding::percent_decode_str;
 use windows::Win32::Foundation::{HWND, POINT};
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR};
 use windows::Win32::Graphics::Gdi::{
-    CreateRectRgn, DeleteObject, GetMonitorInfoW, HGDIOBJ, MonitorFromPoint, SetWindowRgn,
-    MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    CombineRgn, CreateEllipticRgn, CreateRectRgn, CreateRoundRectRgn, DeleteObject,
+    GetMonitorInfoW, HGDIOBJ, MonitorFromPoint, SetWindowRgn, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    RGN_OR,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -46,15 +47,22 @@ mod note;
 mod cleanup;
 mod display;
 mod docs;
+mod docdate;
 mod drop_target;
+mod extract;
 mod face;
 mod filesearch;
 mod i18n;
 mod paths;
 mod proc;
+mod railway;
 mod reveal;
+mod roomlist;
 mod shred;
+mod update;
 mod single;
+mod todo;
+mod translate;
 mod watermark;
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -78,15 +86,38 @@ struct Config {
     album_rows: usize,
     #[serde(default = "default_album_dir")]
     album_dir: String,
-    /// 桌面便签全局快捷键，形如 ["Ctrl","Shift","K"]；空数组表示未设置。
+    /// 屏幕截图（原「桌面便签」）全局快捷键，形如 ["Ctrl","Shift","K"]；空数组表示未设置。
     #[serde(default)]
     note_hotkey: Vec<String>,
+    /// 今日待办是否悬浮在桌面上（右上角毛玻璃窗）。改它由 todo 模块负责落盘。
+    #[serde(default)]
+    todo_float: bool,
     /// 屏幕亮度 / 色温：按显示器设备名记住上次的设定，启动时补回。
     #[serde(default)]
     screen_levels: Vec<display::ScreenLevel>,
     /// 激活服务地址；留空用 license 模块里的默认值。
     #[serde(default)]
     api_base: String,
+    /// 悬浮球体色，形如 "#F3F0EA"；旧配置没有时用默认米白。
+    #[serde(default = "default_ball_color")]
+    ball_color: String,
+    /// 悬浮球直径（CSS px），48~96；旧配置没有时用 64。
+    #[serde(default = "default_ball_size")]
+    ball_size: u32,
+    /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
+    #[serde(default)]
+    last_update_check: i64,
+    /// 点了更新、等重启自检的版本号；空串表示没有待确认的安装。
+    #[serde(default)]
+    pending_update_version: String,
+}
+
+fn default_ball_color() -> String {
+    "#F3F0EA".to_string()
+}
+
+fn default_ball_size() -> u32 {
+    64
 }
 
 fn default_lang() -> String {
@@ -123,8 +154,13 @@ impl Default for Config {
             album_rows: default_album_rows(),
             album_dir: default_album_dir(),
             note_hotkey: Vec::new(),
+            todo_float: false,
             screen_levels: Vec::new(),
             api_base: String::new(),
+            ball_color: default_ball_color(),
+            ball_size: default_ball_size(),
+            last_update_check: 0,
+            pending_update_version: String::new(),
         }
     }
 }
@@ -138,13 +174,75 @@ struct DownloadResult {
     copied_to_clipboard: bool,
 }
 
+/// 前端上报的一块「真正有内容」的区域（CSS 像素，相对视口左上角）。
+///
+/// 窗口本身是个 500×620 的透明矩形，但球是圆的、气泡四周是留白。
+/// 主窗口直接按这些形状裁出可见区域（SetWindowRgn）：形状之外既不画、
+/// 也不接收鼠标，点击会落到底下的程序上 —— 球多大就只挡多大。
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct HitShape {
+    /// "rect" | "ellipse"
+    #[serde(default)]
+    kind: String,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    /// rect 的圆角半径（气泡、菜单都是圆角面板）
+    #[serde(default)]
+    r: f64,
+}
+
+fn hit_shape_contains(s: &HitShape, x: f64, y: f64) -> bool {
+    if x < s.x || y < s.y || x > s.x + s.w || y > s.y + s.h {
+        return false;
+    }
+    if s.kind == "ellipse" {
+        let rx = s.w / 2.0;
+        let ry = s.h / 2.0;
+        if rx <= 0.0 || ry <= 0.0 {
+            return false;
+        }
+        let dx = (x - (s.x + rx)) / rx;
+        let dy = (y - (s.y + ry)) / ry;
+        return dx * dx + dy * dy <= 1.0;
+    }
+    // 圆角矩形：四个角按内切圆判，角外的那点像素属于「透明留白」
+    let r = s.r.min(s.w / 2.0).min(s.h / 2.0);
+    if r <= 0.0 {
+        return true;
+    }
+    let cx = x.clamp(s.x + r, s.x + s.w - r);
+    let cy = y.clamp(s.y + r, s.y + s.h - r);
+    let dx = x - cx;
+    let dy = y - cy;
+    dx * dx + dy * dy <= r * r
+}
+
+/// 光标是否落在可见区域里（用于「点到球/气泡外面就收起气泡」）。
+/// 还没上报形状时按「整窗可点」处理，避免启动瞬间点不动。
+fn cursor_inside_hit(state: &AppState, mx: i32, my: i32, wx: i32, wy: i32, ww: i32) -> bool {
+    let guard = state.hit_shapes.lock().unwrap();
+    let (shapes, css_w) = (&guard.0, guard.1);
+    if shapes.is_empty() {
+        return true;
+    }
+    let scale = if css_w >= 1.0 && ww > 0 {
+        ww as f64 / css_w
+    } else {
+        1.0
+    };
+    let lx = (mx - wx) as f64 / scale;
+    let ly = (my - wy) as f64 / scale;
+    shapes.iter().any(|s| hit_shape_contains(s, lx, ly))
+}
+
 struct AppState {
     config: Mutex<Config>,
     dragging: AtomicBool,
-    visible_width: AtomicI32,
-    visible_height: AtomicI32,
-    /// 最近一次请求的裁剪尺寸（CSS px）。窗口尺寸重新对齐后要用它重算可见区域。
-    last_region_req: Mutex<Option<(f64, f64)>>,
+    /// 前端上报的可见形状 + 上报时的 CSS 视口宽（用于把物理像素换算回 CSS）。
+    hit_shapes: Mutex<(Vec<HitShape>, f64)>,
     drag_origin: Mutex<Option<(i32, i32, i32, i32)>>, // (start_cursor_x, start_cursor_y, win_x, win_y)
     menu: Mutex<Option<Menu<tauri::Wry>>>,
     /// 托盘菜单里各项的句柄。切换语言时只改文字（set_text），不重建菜单：
@@ -157,17 +255,25 @@ struct AppState {
 struct MenuHandles {
     paste: MenuItem<tauri::Wry>,
     docs: MenuItem<tauri::Wry>,
+    translate: MenuItem<tauri::Wry>,
+    filefind: MenuItem<tauri::Wry>,
     face: MenuItem<tauri::Wry>,
     watermark: MenuItem<tauri::Wry>,
     album: MenuItem<tauri::Wry>,
     idcard: MenuItem<tauri::Wry>,
+    extract: MenuItem<tauri::Wry>,
+    rail: MenuItem<tauri::Wry>,
+    room: MenuItem<tauri::Wry>,
+    datefix: MenuItem<tauri::Wry>,
     note: MenuItem<tauri::Wry>,
+    todo: MenuItem<tauri::Wry>,
     system: Submenu<tauri::Wry>,
     daily: Submenu<tauri::Wry>,
     business: Submenu<tauri::Wry>,
     junk: MenuItem<tauri::Wry>,
     large: MenuItem<tauri::Wry>,
     cdrive: MenuItem<tauri::Wry>,
+    startup: MenuItem<tauri::Wry>,
     display: MenuItem<tauri::Wry>,
     open: MenuItem<tauri::Wry>,
     clean: MenuItem<tauri::Wry>,
@@ -184,17 +290,35 @@ impl MenuHandles {
     fn apply_lang(&self) {
         let _ = self.paste.set_text(i18n::t("文档复制", "Copy documents"));
         let _ = self.docs.set_text(i18n::t("文档工具", "Document tools"));
+        let _ = self.translate.set_text(i18n::t("翻译", "Translate"));
+        let _ = self.filefind.set_text(i18n::t("文件查找", "File search"));
         let _ = self.face.set_text(i18n::t("人脸比对", "Face matching"));
         let _ = self.watermark.set_text(i18n::t("水印去除", "Remove watermark"));
         let _ = self.album.set_text(i18n::t("图片排版", "Image Layout"));
         let _ = self.idcard.set_text(i18n::t("证件信息提取", "Extract card info"));
-        let _ = self.note.set_text(i18n::t("桌面便签", "Desktop note"));
+        let _ = self
+            .extract
+            .set_text(i18n::t("文件提取", "Extract files"));
+        let _ = self
+            .rail
+            .set_text(i18n::t("铁路订车单信息提取", "Extract railway tickets"));
+        let _ = self
+            .room
+            .set_text(i18n::t("台湾分房表信息提取", "Taiwan rooming list"));
+        let _ = self
+            .datefix
+            .set_text(i18n::t("文档日期格式调整", "Adjust document dates"));
+        let _ = self.note.set_text(i18n::t("屏幕截图", "Screenshot"));
+        let _ = self.todo.set_text(i18n::t("今日待办", "Today's todos"));
         let _ = self.system.set_text(i18n::t("系统工具", "System tools"));
         let _ = self.daily.set_text(i18n::t("日常工具", "Daily tools"));
         let _ = self.business.set_text(i18n::t("业务工具", "Business tools"));
         let _ = self.junk.set_text(i18n::t("垃圾清理", "Junk cleanup"));
         let _ = self.large.set_text(i18n::t("大文件清理", "Large files"));
         let _ = self.cdrive.set_text(i18n::t("C 盘专清", "C: drive cleanup"));
+        let _ = self
+            .startup
+            .set_text(i18n::t("启动项管理", "Startup items"));
         let _ = self.display.set_text(i18n::t("屏幕亮度", "Screen brightness"));
         let _ = self.open.set_text(i18n::t("打开临时文件夹", "Open temp folder"));
         let _ = self.clean.set_text(i18n::t("清理临时文件夹", "Clean temp folder"));
@@ -212,9 +336,9 @@ impl MenuHandles {
     /// 激活成功后就地打开被置灰的工具项（不重建菜单，避免托盘卡死）
     fn set_licensed(&self, on: bool) {
         for item in [
-            &self.paste, &self.docs, &self.watermark, &self.note, &self.face, &self.album,
-            &self.idcard, &self.junk, &self.large, &self.cdrive, &self.display, &self.open,
-            &self.clean, &self.settings,
+            &self.paste, &self.docs, &self.translate, &self.filefind, &self.watermark, &self.note, &self.todo, &self.face, &self.album,
+            &self.idcard, &self.extract, &self.rail, &self.datefix, &self.junk, &self.large, &self.cdrive, &self.startup,
+            &self.display, &self.open, &self.clean, &self.settings,
         ] {
             let _ = item.set_enabled(on);
         }
@@ -305,26 +429,28 @@ fn start_global_tracking(app: AppHandle) {
                 },
                 None => (0, 0),
             };
-            let (ww, wh) = match &win {
+            let ww = match &win {
                 Some(w) => match w.outer_size() {
-                    Ok(s) => (s.width as i32, s.height as i32),
-                    Err(_) => (0, 0),
+                    Ok(s) => s.width as i32,
+                    Err(_) => 0,
                 },
-                None => (0, 0),
+                None => 0,
             };
 
             // 左键按下沿检测（VK_LBUTTON = 0x01，返回值 MSB 置位表示按下）。
-            // 按下点位于主窗口矩形之外时，通知前端收起输入气泡（点击空白处消失）。
+            // 按下点不在球/气泡里时，通知前端收起气泡（点击空白处消失）。
             let down = unsafe { GetAsyncKeyState(0x01) } < 0;
-            let visible_w = state.visible_width.load(Ordering::SeqCst);
-            let visible_h = state.visible_height.load(Ordering::SeqCst);
-            if down && !was_down && !(mx >= wx + ww - visible_w && mx < wx + ww
-                && my >= wy + wh - visible_h && my < wy + wh) {
+            // 窗口只保留了这些形状（见 apply_region_from_shapes），形状外的点击本来
+            // 就到不了我们；这里仍按形状判一次，处理「刚好在形状边界外一像素」这类情况。
+            // 拖动时球一直跟着光标，按「可点」处理，免得手快时把气泡收掉。
+            let in_shape = state.dragging.load(Ordering::SeqCst)
+                || cursor_inside_hit(&state, mx, my, wx, wy, ww);
+            if down && !was_down && !in_shape {
                 let _ = app.emit_to("main", "mouse-outside-click", ());
             }
             was_down = down;
 
-            // 桌面便签全局快捷键：按下沿进入截屏
+            // 屏幕截图全局快捷键：按下沿进入截屏
             let hotkey = state.config.lock().unwrap().note_hotkey.clone();
             let combo = note::hotkey_active(&hotkey);
             let snip_open = app.get_webview_window("snip")
@@ -422,6 +548,10 @@ fn config_set(
 ) -> Result<Config, String> {
     // 配置锁只在读写这一段持有：后面刷新菜单/托盘时如果还握着它，
     // 而那段代码又需要配置，就会在同一线程上把不可重入的 Mutex 锁死。
+    let prev_appearance = {
+        let g = state.config.lock().unwrap();
+        (g.ball_color.clone(), g.ball_size)
+    };
     let cfg = {
         let mut guard = state.config.lock().unwrap();
         let mut merged = serde_json::to_value(&*guard).map_err(|e| e.to_string())?;
@@ -441,6 +571,8 @@ fn config_set(
         i18n::set_from_code(&cfg.lang);
         current != i18n::is_en()
     };
+    // 悬浮球外观：颜色/大小变了就通知主窗口，让它就地换色、改直径（不用重启）
+    let appearance_changed = prev_appearance.0 != cfg.ball_color || prev_appearance.1 != cfg.ball_size;
     if lang_changed {
         // 托盘菜单只就地改文案，绝不重建/替换：Windows 上运行时 tray.set_menu()
         // 会让主线程等消息泵，实测直接把应用卡死（右键菜单是点击时新建的，不受影响）。
@@ -449,9 +581,19 @@ fn config_set(
         }
         // 资源管理器里的「文件粉碎」跟着切换中英文
         shred::ensure_shell_menu();
-        for label in ["main", "settings"] {
+    }
+    if lang_changed || appearance_changed {
+        // 待办悬浮窗也要跟着换语言（它只读 lang 这一个字段）
+        for label in ["main", "settings", "todofloat"] {
             if let Some(w) = app.get_webview_window(label) {
-                let _ = w.emit("config-changed", serde_json::json!({ "lang": cfg.lang }));
+                let _ = w.emit(
+                    "config-changed",
+                    serde_json::json!({
+                        "lang": cfg.lang,
+                        "ballColor": cfg.ball_color,
+                        "ballSize": cfg.ball_size,
+                    }),
+                );
             }
         }
     }
@@ -513,27 +655,14 @@ fn resolve_px_per_css(window: &tauri::WebviewWindow, css_w: Option<f64>) -> f64 
     }
 }
 
-/// 按 CSS 尺寸裁剪窗口可见区域（右下角对齐）。
-/// w / h 是 CSS 像素；css_w 是前端上报的实际 CSS 视口宽度，用于换算比例。
-fn apply_visible_region(window: &tauri::WebviewWindow, w: f64, h: f64, css_w: Option<f64>) {
-    let state = window.app_handle().state::<AppState>();
-    *state.last_region_req.lock().unwrap() = Some((w, h));
-    let ratio = resolve_px_per_css(window, css_w);
-
+/// 按「右下角一块矩形」裁剪可见区域 —— 仅用于启动那一瞬间（前端还没上报形状）。
+fn apply_boot_region(window: &tauri::WebviewWindow, w: f64, h: f64) {
+    let ratio = resolve_px_per_css(window, None);
     if let (Ok(size), Ok(hwnd)) = (window.outer_size(), window.hwnd()) {
         let width = size.width as i32;
         let height = size.height as i32;
-        let need_w = (w * ratio).round() as i32;
-        let need_h = (h * ratio).round() as i32;
-        // 夹到窗口本身：窗口比内容小时只可能裁不会扩，这种情况说明窗口物理尺寸
-        // 没跟着渲染比例放大（见 window_fit），记一行日志方便现场排查。
-        let visible_w = need_w.clamp(0, width);
-        let visible_h = need_h.clamp(0, height);
-        if need_w > width || need_h > height {
-            diag(&format!(
-                "window_resize clamp: w={w} h={h} css_w={css_w:?} ratio={ratio:.3} outer={width}x{height} need={need_w}x{need_h}"
-            ));
-        }
+        let visible_w = ((w * ratio).round() as i32).clamp(0, width);
+        let visible_h = ((h * ratio).round() as i32).clamp(0, height);
         // 只改变窗口可见且可点击的区域。WebView2 的实际尺寸保持不变，
         // 球体的绘制表面不会因弹出/收起气泡而重新创建或闪白。
         let region = unsafe {
@@ -549,17 +678,101 @@ fn apply_visible_region(window: &tauri::WebviewWindow, w: f64, h: f64, css_w: Op
             let result = unsafe { SetWindowRgn(HWND(hwnd.0 as *mut _), Some(region), false) };
             if result == 0 {
                 unsafe { let _ = DeleteObject(HGDIOBJ(region.0)); }
-            } else {
-                state.visible_width.store(visible_w, Ordering::SeqCst);
-                state.visible_height.store(visible_h, Ordering::SeqCst);
             }
         }
     }
 }
 
+/// 按前端上报的形状裁剪可见区域：形状之外既不绘制、也不接收鼠标。
+///
+/// 这是「球多大就只挡多大」的关键：SetWindowRgn 是系统级裁剪，
+/// 区域外的点击直接落到下层程序，透明窗口不会再挡住别人的按钮。
+fn apply_region_from_shapes(
+    window: &tauri::WebviewWindow,
+    shapes: &[HitShape],
+    css_w: Option<f64>,
+) -> bool {
+    if shapes.is_empty() {
+        return false;
+    }
+    let (Ok(size), Ok(hwnd)) = (window.outer_size(), window.hwnd()) else {
+        return false;
+    };
+    let ratio = resolve_px_per_css(window, css_w);
+    let (width, height) = (size.width as i32, size.height as i32);
+    // 留一行诊断：形状数量 + CSS 包围盒，形状算错时能直接看出是哪一块越界
+    let mut ux0 = f64::MAX;
+    let mut uy0 = f64::MAX;
+    let mut ux1 = f64::MIN;
+    let mut uy1 = f64::MIN;
+    for s in shapes {
+        ux0 = ux0.min(s.x);
+        uy0 = uy0.min(s.y);
+        ux1 = ux1.max(s.x + s.w);
+        uy1 = uy1.max(s.y + s.h);
+    }
+    unsafe {
+        // 空区域打底，再把每块形状并进去
+        let total = CreateRectRgn(0, 0, 0, 0);
+        if total.0.is_null() {
+            return false;
+        }
+        let mut any = false;
+        for s in shapes {
+            // 左/上向下取整、右/下向上取整：宁可多 1 像素，也不要把面板边缘切掉
+            let x0 = (s.x * ratio).floor().clamp(0.0, width as f64) as i32;
+            let y0 = (s.y * ratio).floor().clamp(0.0, height as f64) as i32;
+            let x1 = ((s.x + s.w) * ratio).ceil().clamp(0.0, width as f64) as i32;
+            let y1 = ((s.y + s.h) * ratio).ceil().clamp(0.0, height as f64) as i32;
+            if x1 - x0 < 2 || y1 - y0 < 2 {
+                continue;
+            }
+            let part = if s.kind == "ellipse" {
+                CreateEllipticRgn(x0, y0, x1, y1)
+            } else {
+                let r = (s.r * ratio).round() as i32;
+                if r > 0 {
+                    CreateRoundRectRgn(x0, y0, x1, y1, (r * 2).max(2), (r * 2).max(2))
+                } else {
+                    CreateRectRgn(x0, y0, x1, y1)
+                }
+            };
+            if part.0.is_null() {
+                continue;
+            }
+            let _ = CombineRgn(Some(total), Some(total), Some(part), RGN_OR);
+            let _ = DeleteObject(HGDIOBJ(part.0));
+            any = true;
+        }
+        if !any {
+            let _ = DeleteObject(HGDIOBJ(total.0));
+            return false;
+        }
+        let ok = SetWindowRgn(HWND(hwnd.0 as *mut _), Some(total), false) != 0;
+        if ok {
+            diag(&format!(
+                "region: {} 块 ({:.0},{:.0})-({:.0},{:.0}) css ratio={:.3} 窗口 {width}x{height}",
+                shapes.len(), ux0, uy0, ux1, uy1, ratio
+            ));
+        }
+        if !ok {
+            let _ = DeleteObject(HGDIOBJ(total.0));
+        }
+        ok
+    }
+}
+
+/// 前端上报「屏幕上有东西的地方」（CSS 像素，相对视口左上角）。
 #[tauri::command]
-fn window_resize(window: tauri::WebviewWindow, w: f64, h: f64, css_w: Option<f64>) {
-    apply_visible_region(&window, w, h, css_w);
+fn window_shapes(window: tauri::WebviewWindow, shapes: Vec<HitShape>, css_w: Option<f64>) {
+    let state = window.app_handle().state::<AppState>();
+    {
+        let mut guard = state.hit_shapes.lock().unwrap();
+        *guard = (shapes.clone(), css_w.unwrap_or(0.0));
+    }
+    if !apply_region_from_shapes(&window, &shapes, css_w) {
+        diag("window_shapes: 形状为空或裁剪失败，保留原区域");
+    }
 }
 
 /// 把窗口物理尺寸对齐到「设计 CSS 尺寸」。
@@ -609,16 +822,17 @@ fn window_fit(
             "window_fit: 物理 {cur_w}x{cur_h} -> {target_w}x{target_h} (css {css_w}x{css_h}, 设计 {w}x{h})"
         ));
     }
-    // 窗口尺寸变了，之前按旧窗口算的可见/可点击区域要立刻按新尺寸重算。
+    // 窗口尺寸变了，可见区域要按新比例重算一次（形状仍是同一套 CSS 坐标）。
     // 比例用「新物理宽 ÷ 设计 CSS 宽」推算：校正成功后二者就是一一对应关系。
-    let last = *window
+    let last = window
         .app_handle()
         .state::<AppState>()
-        .last_region_req
+        .hit_shapes
         .lock()
-        .unwrap();
-    if let Some((rw, rh)) = last {
-        apply_visible_region(&window, rw, rh, Some(w));
+        .unwrap()
+        .clone();
+    if !last.0.is_empty() {
+        apply_region_from_shapes(&window, &last.0, Some(w));
     }
     let now = window.outer_size().map_err(|e| e.to_string())?;
     Ok(serde_json::json!({
@@ -710,28 +924,6 @@ impl Drop for MenuDelayGuard {
 }
 
 #[tauri::command]
-fn open_context_menu(window: tauri::WebviewWindow) {
-    // 不要复用托盘菜单实例：Windows 上一个原生菜单只能属于一个宿主，
-    // 托盘菜单与窗口弹出菜单共用同一个 Menu 会导致托盘右键菜单异常。
-    let app = window.app_handle().clone();
-    let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-    // 未激活时右键球不弹菜单，只出「请输入激活码」提示
-    if !license::is_licensed(&app.state::<license::LicenseState>()) {
-        license::notify_unlicensed(&app);
-        return;
-    }
-    if let Ok((menu, _)) = build_menu(&app, &cfg, true) {
-        // popup_menu 在 Windows 上是阻塞调用，退出时菜单已关闭。
-        let guard = MenuDelayGuard::instant();
-        let _ = window.popup_menu(&menu);
-        drop(guard);
-        // 原生菜单关闭后重置小球 hover，避免 WebView2 把菜单打开时的
-        // :hover 状态保留下来，导致右上角关闭按钮一直显示。
-        let _ = window.emit("ball-hover-clear", ());
-    }
-}
-
-#[tauri::command]
 fn notify_blur() {}
 
 // ============== 设置窗口 ==============
@@ -766,14 +958,49 @@ pub(crate) fn set_neutral_titlebar(hwnd: isize) {
 #[tauri::command]
 fn settings_fit(app: AppHandle, height: f64) {
     // 前端量出 document.documentElement.scrollHeight 后调这里。
-    // 只调高度不动位置：内容比窗口高才长高，永远不会出现竖向滚动条。
+    // 只改高度，然后重新居中：高度一变，原来的 y 就不再是居中位置了。
     let Some(w) = app.get_webview_window("settings") else {
         return;
     };
     let (_sx, _sy, _sw, sh) = monitor_from_point();
     let max_h = (sh as f64 - 48.0).max(320.0);
     let h = height.clamp(320.0, max_h);
+    // 高度没变就别动窗口：避免 ResizeObserver 的重复回调把用户拖到别处的窗口拽回去
+    let scale = match w.scale_factor() {
+        Ok(s) if s > 0.0 => s,
+        _ => 1.0,
+    };
+    let cur_h = w
+        .inner_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(0.0);
+    if (cur_h - h).abs() < 1.0 {
+        return;
+    }
     let _ = w.set_size(tauri::LogicalSize::new(SETTINGS_W, h));
+    center_settings(&w, h);
+}
+
+/// 把设置窗口摆到鼠标所在屏幕工作区的正中间。
+/// 全部按物理像素算（rcWork 是物理像素），再用 set_position 下发，
+/// 否则 125% / 150% 缩放下会偏出去一截；窗口高度用「目标内容高 + 实测边框」推，
+/// 不依赖 set_size 是否已经生效。
+fn center_settings(w: &tauri::WebviewWindow, inner_h_css: f64) {
+    let scale = match w.scale_factor() {
+        Ok(s) if s > 0.0 => s,
+        _ => 1.0,
+    };
+    // 标题栏 + 边框占掉的物理高度（外框高 - 内容高）
+    let chrome = match (w.inner_size(), w.outer_size()) {
+        (Ok(i), Ok(o)) => o.height as i32 - i.height as i32,
+        _ => 0,
+    };
+    let pw = (SETTINGS_W * scale).round() as i32;
+    let ph = (inner_h_css * scale).round() as i32 + chrome;
+    let (sx, sy, sw, sh) = monitor_from_point();
+    let x = sx + (sw - pw) / 2;
+    let y = sy + (sh - ph) / 2;
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
 #[tauri::command]
@@ -787,6 +1014,16 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
         if let Ok(h) = w.hwnd() {
             set_neutral_titlebar(h.0 as isize);
         }
+        // 重新打开也回到屏幕中间：尺寸按窗口当前的 CSS 高度换算
+        let scale = match w.scale_factor() {
+            Ok(s) if s > 0.0 => s,
+            _ => 1.0,
+        };
+        let inner_h = w
+            .inner_size()
+            .map(|s| s.height as f64 / scale)
+            .unwrap_or(SETTINGS_H);
+        center_settings(&w, inner_h);
         let _ = w.show();
         let _ = w.set_focus();
         return;
@@ -805,7 +1042,8 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
         .inner_size(SETTINGS_W, SETTINGS_H)
         .resizable(false)
         .position(x as f64, y as f64)
-        .visible(true)
+        // 先不显示：等按物理像素摆到正中再 show，避免在旧位置闪一下
+        .visible(false)
         .focused(true)
         .build()
         {
@@ -814,6 +1052,8 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
                 if let Ok(h) = win.hwnd() {
                     set_neutral_titlebar(h.0 as isize);
                 }
+                center_settings(&win, SETTINGS_H);
+                let _ = win.show();
                 let _ = win.set_focus();
             }
             Err(e) => {
@@ -836,9 +1076,23 @@ fn close_settings(app: AppHandle) {
 
 // ============== 授权窗口（激活 / 管理员登录 / 激活码管理） ==============
 // 三个视图共用一个 license.html，靠 ?mode= 切换，少建页面也少维护资源。
+/// 建授权窗口。**先跳出当前调用栈**再建：
+///
+/// 这个函数会被右键菜单触发，而菜单动作是同步命令，跑在主线程、且正处在 WebView2 的
+/// 消息回调里。在这样的回调里同步创建（或关闭）WebView2 窗口，会和 WebView2 争同一个
+/// UI 线程，Windows 上表现为整个应用「未响应」——和托盘 set_menu 那次卡死是同一类问题。
+/// 丢到异步运行时后再走 run_on_main_thread（由事件循环排队执行）就绕开了。
 pub(crate) fn open_license_window(app: AppHandle, mode: &'static str) {
+    tauri::async_runtime::spawn(async move {
+        open_license_window_now(app, mode);
+    });
+}
+
+fn open_license_window_now(app: AppHandle, mode: &'static str) {
     const LABEL: &str = "license";
+    diag(&format!("license window: enter mode={mode}"));
     if let Some(w) = app.get_webview_window(LABEL) {
+        diag("license window: closing existing");
         let _ = w.close();
     }
     let (w, h) = match mode {
@@ -863,6 +1117,7 @@ pub(crate) fn open_license_window(app: AppHandle, mode: &'static str) {
         serde_json::to_string(lang).unwrap_or_else(|_| "\"zh\"".to_string()),
     );
     let _ = app.run_on_main_thread(move || {
+        diag("license window: build start (main thread)");
         match tauri::WebviewWindowBuilder::new(
             &app_thread,
             LABEL,
@@ -879,11 +1134,14 @@ pub(crate) fn open_license_window(app: AppHandle, mode: &'static str) {
         .build()
         {
             Ok(win) => {
+                diag("license window: build ok");
                 #[cfg(target_os = "windows")]
                 if let Ok(hwnd) = win.hwnd() {
                     set_neutral_titlebar(hwnd.0 as isize);
+                    diag("license window: titlebar done");
                 }
                 let _ = win.set_focus();
+                diag("license window: focus done");
             }
             Err(e) => eprintln!("创建授权窗口失败: {e}"),
         }
@@ -1091,11 +1349,51 @@ fn open_idcard(app: &AppHandle) {
     }
 }
 
+/// 让悬浮球把「文件提取」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_extract(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("ex-open", ());
+    }
+}
+
+/// 让悬浮球把「铁路订车单信息提取」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_rail(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("rail-open", ());
+    }
+}
+
+/// 让悬浮球把「台湾分房表客人信息提取」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_roomlist(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("room-open", ());
+    }
+}
+
+/// 让悬浮球把「文档日期格式调整」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_datefix(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("docdate-open", ());
+    }
+}
+
 /// 让悬浮球把「文件查找」气泡弹出来（菜单 / 左键复用同一个入口）。
 fn open_filesearch(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.show();
         let _ = w.emit("fs-open", ());
+    }
+}
+
+/// 让悬浮球把「翻译」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_translate(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("tr-open", ());
     }
 }
 
@@ -1114,6 +1412,7 @@ fn open_display(app: &AppHandle) {
 /// 只要把 id 加进这张表、并在 `run_tool_menu_item` 里补一条执行分支，左键行为就自动
 /// 生效，不需要再改点击逻辑。
 const TOOL_MENU_IDS: &[&str] = &[
+    "translate",
     "paste",
     "docs",
     "filefind",
@@ -1121,9 +1420,15 @@ const TOOL_MENU_IDS: &[&str] = &[
     "watermark",
     "album",
     "idcard",
+    "extract",
+    "rail",
+    "room",
+    "datefix",
+    "todo",
     "junk",
     "large",
     "cdrive",
+    "startup",
     "display",
 ];
 
@@ -1139,6 +1444,10 @@ fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
         return true;
     }
     match id {
+        "translate" => {
+            open_translate(app);
+            true
+        }
         "paste" => {
             let _ = app.emit_to("main", "float-activate-input", ());
             true
@@ -1167,11 +1476,31 @@ fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
             open_idcard(app);
             true
         }
+        "extract" => {
+            open_extract(app);
+            true
+        }
+        "rail" => {
+            open_rail(app);
+            true
+        }
+        "room" => {
+            open_roomlist(app);
+            true
+        }
+        "datefix" => {
+            open_datefix(app);
+            true
+        }
+        "todo" => {
+            todo::open_todo(app);
+            true
+        }
         "display" => {
             open_display(app);
             true
         }
-        "junk" | "large" | "cdrive" => {
+        "junk" | "large" | "cdrive" | "startup" => {
             let app_owned = app.clone();
             let tab = id.to_string();
             let _ = tauri::async_runtime::spawn(async move {
@@ -1225,17 +1554,23 @@ fn build_menu(
         MenuItemBuilder::with_id("large", i18n::t("大文件清理", "Large files")).build(app)?;
     let cdrive =
         MenuItemBuilder::with_id("cdrive", i18n::t("C 盘专清", "C: drive cleanup")).build(app)?;
+    let startup =
+        MenuItemBuilder::with_id("startup", i18n::t("启动项管理", "Startup items")).build(app)?;
     let display =
         MenuItemBuilder::with_id("display", i18n::t("屏幕亮度", "Screen brightness")).build(app)?;
     let system = Submenu::with_items(
         app,
         i18n::t("系统工具", "System tools"),
         true,
-        &[&junk, &large, &cdrive, &display],
+        &[&junk, &large, &cdrive, &startup, &display],
     )?;
     // 主菜单二：日常工具（文档与图片的日常处理）
     let paste = MenuItemBuilder::with_id("paste", i18n::t("文档复制", "Copy documents")).build(app)?;
+    let translate =
+        MenuItemBuilder::with_id("translate", i18n::t("翻译", "Translate")).build(app)?;
     let docs = MenuItemBuilder::with_id("docs", i18n::t("文档工具", "Document tools")).build(app)?;
+    // 文件查找：紧跟「文档工具」，按名称模糊匹配本机磁盘 / 网络共享盘
+    let filefind = MenuItemBuilder::with_id("filefind", i18n::t("文件查找", "File search")).build(app)?;
     let watermark = MenuItemBuilder::with_id(
         "watermark",
         i18n::t("水印去除", "Remove watermark"),
@@ -1243,14 +1578,14 @@ fn build_menu(
     .build(app)?;
     let note = MenuItemBuilder::with_id(
         "note",
-        i18n::t("桌面便签", "Desktop note"),
+        i18n::t("屏幕截图", "Screenshot"),
     )
     .build(app)?;
     let daily = Submenu::with_items(
         app,
         i18n::t("日常工具", "Daily tools"),
         true,
-        &[&paste, &docs, &watermark, &note],
+        &[&translate, &paste, &docs, &filefind, &watermark, &note],
     )?;
     // 主菜单三：业务工具（业务场景的人脸比对、图片排版、证件提取）
     let face = MenuItemBuilder::with_id("face", i18n::t("人脸比对", "Face matching")).build(app)?;
@@ -1264,12 +1599,34 @@ fn build_menu(
         i18n::t("证件信息提取", "Extract card info"),
     )
     .build(app)?;
+    let extract = MenuItemBuilder::with_id(
+        "extract",
+        i18n::t("文件提取", "Extract files"),
+    )
+    .build(app)?;
+    let rail = MenuItemBuilder::with_id(
+        "rail",
+        i18n::t("铁路订车单信息提取", "Extract railway tickets"),
+    )
+    .build(app)?;
+    let room = MenuItemBuilder::with_id(
+        "room",
+        i18n::t("台湾分房表信息提取", "Taiwan rooming list"),
+    )
+    .build(app)?;
+    let datefix = MenuItemBuilder::with_id(
+        "datefix",
+        i18n::t("文档日期格式调整", "Adjust document dates"),
+    )
+    .build(app)?;
     let business = Submenu::with_items(
         app,
         i18n::t("业务工具", "Business tools"),
         true,
-        &[&face, &album, &idcard],
+        &[&face, &album, &idcard, &extract, &rail, &room, &datefix],
     )?;
+    // 主菜单四：今日待办（排在业务工具后面，点一下直接开日历窗口）
+    let todo = MenuItemBuilder::with_id("todo", i18n::t("今日待办", "Today's todos")).build(app)?;
     // 末尾：临时文件夹与程序设置
     let open = MenuItemBuilder::with_id("open", i18n::t("打开临时文件夹", "Open temp folder")).build(app)?;
     let clean =
@@ -1319,7 +1676,7 @@ fn build_menu(
     // 但不挂进菜单，所以用户右键根本看不到那些工具项，而不是看到一片灰。
     let menu = if licensed {
         MenuBuilder::new(app)
-            .items(&[&system, &daily, &business])
+            .items(&[&system, &daily, &business, &todo])
             .separator()
             .items(&tail)
             .build()?
@@ -1330,17 +1687,25 @@ fn build_menu(
     let handles = MenuHandles {
         paste,
         docs,
+        translate,
+        filefind,
         face,
         watermark,
         album,
         idcard,
+        extract,
+        rail,
+        room,
+        datefix,
         note,
+        todo,
         system,
         daily,
         business,
         junk,
         large,
         cdrive,
+        startup,
         display,
         open,
         clean,
@@ -1353,15 +1718,232 @@ fn build_menu(
     Ok((menu, handles))
 }
 
+/// 托盘图标右键菜单：只保留「开机自启动 / 设置 / 退出」三项。
+/// 和 `build_menu` 刻意分开：托盘菜单每次右键都新建一份（Windows 上不能在运行时替换
+/// 已挂上的菜单），勾选状态与文案都按当前配置现算，所以改自启动、切语言后立刻生效。
+/// 悬浮球右键菜单是前端自绘的，数据来自 `context_menu_items`，与这里互不影响。
+fn build_tray_menu(app: &AppHandle, cfg: &Config) -> tauri::Result<Menu<tauri::Wry>> {
+    let autostart = CheckMenuItemBuilder::with_id("autostart", i18n::t("开机自启动", "Launch at login"))
+        .checked(cfg.auto_start)
+        .build(app)?;
+    let settings = MenuItemBuilder::with_id("settings", i18n::t("设置", "Settings")).build(app)?;
+    let quit = MenuItemBuilder::with_id("quit", i18n::t("退出", "Quit")).build(app)?;
+    MenuBuilder::new(app)
+        .items(&[&autostart, &settings, &quit])
+        .build()
+}
+
+// ============== 右键悬浮球的菜单数据（前端自绘，不再用原生菜单） ==============
+/// 菜单条目。原生 Win32 菜单的样式完全跟随系统、无法定制，右键球上显得又糙又旧，
+/// 所以右键悬浮球改成前端自绘菜单：这里只负责把「有哪些条目、叫什么、什么状态」
+/// 组装给前端，点击后再回到 `dispatch_menu_id` 执行，和托盘原生菜单共用一份逻辑。
+///
+/// kind：item = 可点条目，group = 带子菜单的分组行，sep = 分隔线
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct MenuEntry {
+    id: String,
+    label: String,
+    icon: String,
+    kind: String,
+    checked: bool,
+    danger: bool,
+    children: Vec<MenuEntry>,
+}
+
+fn menu_item(id: &str, label: String, icon: &str) -> MenuEntry {
+    MenuEntry {
+        id: id.to_string(),
+        label,
+        icon: icon.to_string(),
+        kind: "item".to_string(),
+        checked: false,
+        danger: false,
+        children: Vec::new(),
+    }
+}
+
+fn menu_group(id: &str, label: String, icon: &str, children: Vec<MenuEntry>) -> MenuEntry {
+    MenuEntry {
+        kind: "group".to_string(),
+        children,
+        ..menu_item(id, label, icon)
+    }
+}
+
+fn menu_sep() -> MenuEntry {
+    MenuEntry {
+        id: String::new(),
+        label: String::new(),
+        icon: String::new(),
+        kind: "sep".to_string(),
+        checked: false,
+        danger: false,
+        children: Vec::new(),
+    }
+}
+
+/// 右键菜单的完整模型；未激活时 items 为空，前端据此不弹菜单（后端已弹激活提示）。
+#[derive(Serialize)]
+struct ContextMenu {
+    licensed: bool,
+    items: Vec<MenuEntry>,
+}
+
+/// 组装菜单条目，顺序与原来的原生菜单一致：
+/// 三组工具 → 临时文件夹 / 开机自启动 → 管理员入口 → 设置 / 退出。
+fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
+    let system = menu_group(
+        "g-system",
+        i18n::t("系统工具", "System tools"),
+        "system",
+        vec![
+            menu_item("junk", i18n::t("垃圾清理", "Junk cleanup"), "junk"),
+            menu_item("large", i18n::t("大文件清理", "Large files"), "large"),
+            menu_item("cdrive", i18n::t("C 盘专清", "C: drive cleanup"), "cdrive"),
+            menu_item("startup", i18n::t("启动项管理", "Startup items"), "autostart"),
+            menu_item("display", i18n::t("屏幕亮度", "Screen brightness"), "display"),
+        ],
+    );
+    let daily = menu_group(
+        "g-daily",
+        i18n::t("日常工具", "Daily tools"),
+        "daily",
+        vec![
+            menu_item("translate", i18n::t("翻译", "Translate"), "translate"),
+            menu_item("paste", i18n::t("文档复制", "Copy documents"), "paste"),
+            menu_item("docs", i18n::t("文档工具", "Document tools"), "docs"),
+            menu_item("filefind", i18n::t("文件查找", "File search"), "filefind"),
+            menu_item("watermark", i18n::t("水印去除", "Remove watermark"), "watermark"),
+            menu_item("note", i18n::t("屏幕截图", "Screenshot"), "note"),
+        ],
+    );
+    let business = menu_group(
+        "g-business",
+        i18n::t("业务工具", "Business tools"),
+        "business",
+        vec![
+            menu_item("face", i18n::t("人脸比对", "Face matching"), "face"),
+            menu_item("album", i18n::t("图片排版", "Image Layout"), "album"),
+            menu_item("idcard", i18n::t("证件信息提取", "Extract card info"), "idcard"),
+            menu_item("extract", i18n::t("文件提取", "Extract files"), "extract"),
+            menu_item(
+                "rail",
+                i18n::t("铁路订车单信息提取", "Extract railway tickets"),
+                "rail",
+            ),
+            menu_item(
+                "room",
+                i18n::t("台湾分房表信息提取", "Taiwan rooming list"),
+                "room",
+            ),
+            menu_item(
+                "datefix",
+                i18n::t("文档日期格式调整", "Adjust document dates"),
+                "datefix",
+            ),
+        ],
+    );
+
+    let mut root = vec![
+        system,
+        daily,
+        business,
+        // 今日待办是独立的一级入口（排在业务工具后面），点一下直接开窗，没有子项
+        menu_item("todo", i18n::t("今日待办", "Today's todos"), "todo"),
+        menu_sep(),
+    ];
+    root.push(menu_item(
+        "open",
+        i18n::t("打开临时文件夹", "Open temp folder"),
+        "open",
+    ));
+    root.push(menu_item(
+        "clean",
+        i18n::t("清理临时文件夹", "Clean temp folder"),
+        "clean",
+    ));
+    let mut autostart = menu_item(
+        "autostart",
+        i18n::t("开机自启动", "Launch at login"),
+        "autostart",
+    );
+    autostart.checked = cfg.auto_start;
+    root.push(autostart);
+
+    // 管理员入口只给右键球：托盘菜单在 Windows 上不能运行时重建，
+    // 而登录状态会变（登录 / 退出），放托盘里会一直显示旧文案。
+    let admin_logged = license::admin_name(app).is_some();
+    root.push(menu_item(
+        "adminlogin",
+        if admin_logged {
+            i18n::t("退出登录", "Sign out")
+        } else {
+            i18n::t("管理员登录", "Admin sign in")
+        },
+        "admin",
+    ));
+    if admin_logged {
+        root.push(menu_item(
+            "admincodes",
+            i18n::t("激活码管理", "Activation codes"),
+            "codes",
+        ));
+    }
+
+    root.push(menu_sep());
+    // 检查更新：只放在右键球的菜单里，不放托盘。托盘菜单在 Windows 上不能运行时重建，
+    // 而这一项没有状态变化，放哪儿都一样；但用户日常用的是右键球，少一处就少一份维护。
+    root.push(menu_item(
+        "update",
+        i18n::t("检查更新", "Check for updates"),
+        "update",
+    ));
+    root.push(menu_item("settings", i18n::t("设置", "Settings"), "settings"));
+    let mut quit = menu_item("quit", i18n::t("退出", "Quit"), "quit");
+    quit.danger = true;
+    root.push(quit);
+    root
+}
+
+/// 右键悬浮球：取一次菜单数据（每次右键都重建，登录状态 / 自启动开关都是最新的）
+#[tauri::command]
+fn context_menu_model(app: AppHandle, state: State<AppState>) -> ContextMenu {
+    // 未激活时右键球不弹菜单，只出「请输入激活码」提示
+    if !license::is_licensed(&app.state::<license::LicenseState>()) {
+        license::notify_unlicensed(&app);
+        return ContextMenu {
+            licensed: false,
+            items: Vec::new(),
+        };
+    }
+    let cfg = state.config.lock().unwrap().clone();
+    ContextMenu {
+        licensed: true,
+        items: context_menu_items(&app, &cfg),
+    }
+}
+
+/// 点自定义菜单里的某一项：与托盘原生菜单走同一份执行实现
+#[tauri::command]
+fn context_menu_action(app: AppHandle, id: String) {
+    dispatch_menu_id(&app, &id);
+}
+
 fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
     let id = event.id().as_ref().to_string();
+    dispatch_menu_id(app, &id);
+}
+
+/// 执行一个菜单项的 id（原生托盘菜单与自绘右键菜单共用）
+fn dispatch_menu_id(app: &AppHandle, id: &str) {
     // 工具类条目：先记下它是「上次用过的工具」，再按同一份实现执行
-    if is_tool_menu_item(&id) {
-        remember_tool(app, &id);
-        run_tool_menu_item(app, &id);
+    if is_tool_menu_item(id) {
+        remember_tool(app, id);
+        run_tool_menu_item(app, id);
         return;
     }
-    match id.as_str() {
+    match id {
         "adminlogin" => {
             if license::admin_name(app).is_some() {
                 license::admin_logout(app);
@@ -1394,6 +1976,7 @@ fn handle_menu_event(app: &AppHandle, event: tauri::menu::MenuEvent) {
                 note::enter_snip(&app_owned);
             });
         }
+        "update" => update::check_manually(app),
         "settings" => {
             let app_owned = app.to_owned();
             let _ = tauri::async_runtime::spawn(async move {
@@ -1720,23 +2303,27 @@ pub fn run() {
             Some(vec![]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(AppState {
             config: Mutex::new(Config::default()),
             dragging: AtomicBool::new(false),
-            visible_width: AtomicI32::new(112),
-            visible_height: AtomicI32::new(112),
-            last_region_req: Mutex::new(None),
+            hit_shapes: Mutex::new((Vec::new(), 0.0)),
             drag_origin: Mutex::new(None),
             menu: Mutex::new(None),
             menu_items: Mutex::new(None),
             tray: Mutex::new(None),
         })
+        .manage(update::UpdateState::default())
         .manage(docs::DocsState::default())
         .manage(license::LicenseState::default())
         .manage(face::FaceState::default())
         .manage(watermark::WatermarkState::default())
         .manage(album::AlbumState::default())
         .manage(idcard::IdCardState::default())
+        .manage(extract::ExtractState::default())
+        .manage(railway::RailState::default())
+        .manage(roomlist::RoomListState::default())
+        .manage(docdate::DocDateState::default())
         .manage(note::NoteState::default())
         .manage(cleanup::CleanupState::default())
         .manage(filesearch::SearchState::default())
@@ -1790,8 +2377,8 @@ pub fn run() {
             // 托盘
             let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png")).ok();
             // 托盘菜单一旦挂上就不能在运行时替换（Windows 上 tray.set_menu() 会卡死界面），
-            // 所以干脆一律不挂静态菜单：右键时按当前状态现建一份弹出。
-            // 未激活只含「退出」，激活后是完整菜单，管理员登录/退出也会立刻反映到文案与条目上。
+            // 所以干脆一律不挂静态菜单：右键时用 `build_tray_menu` 现建一份
+            // 「开机自启动 / 设置 / 退出」弹出。
             let tray_has_static_menu = false;
             let mut tray_builder = TrayIconBuilder::new()
                 .icon(tray_icon.unwrap())
@@ -1817,15 +2404,20 @@ pub fn run() {
                         } if !tray_has_static_menu => {
                             let app = tray.app_handle().clone();
                             let cfg = app.state::<AppState>().config.lock().unwrap().clone();
-                            // with_admin = true：托盘里也要能看到「管理员登录 / 激活码管理」
-                            if let Ok((menu, _)) = build_menu(&app, &cfg, true) {
+                            // 托盘只放「开机自启动 / 设置 / 退出」三项，工具菜单只留给悬浮球
+                            if let Ok(menu) = build_tray_menu(&app, &cfg) {
                                 if let Some(w) = app.get_webview_window("main") {
                                     // 主窗口被收进托盘（隐藏）时先亮出来，
                                     // 否则 popup_menu 没有宿主窗口，菜单弹不出来
                                     if !w.is_visible().unwrap_or(true) {
                                         let _ = w.show();
                                     }
-                                    if w.popup_menu(&menu).is_err() {
+                                    // 托盘菜单仍是原生菜单：弹出期间临时把子菜单展开延迟置 0，
+                                    // 关闭后立刻还原（见 MenuDelayGuard 注释）
+                                    let guard = MenuDelayGuard::instant();
+                                    let popped = w.popup_menu(&menu);
+                                    drop(guard);
+                                    if popped.is_err() {
                                         let _ = w.show();
                                         let _ = w.set_focus();
                                     }
@@ -1863,7 +2455,7 @@ pub fn run() {
             ));
             // 初始按 devicePixelRatio 未知的保守值裁剪；页面加载后前端会调用
             // window_fit 校正窗口物理尺寸，并按上报的 innerWidth 重算这里。
-            apply_visible_region(&main, 112.0, 112.0, None);
+            apply_boot_region(&main, 112.0, 112.0);
             let _ = main.show();
             // 窗口显示之后再接管拖放：此时 WebView2 的子窗口都已建出，
             // 能把主窗口和它们的 IDropTarget 一起换成自己的实现（原因见 drop_target.rs 顶部注释）。
@@ -1878,10 +2470,14 @@ pub fn run() {
             app.on_menu_event(|app_handle, event| handle_menu_event(app_handle, event));
 
             let _ = note::warmup(app.handle());
+            // 今日待办：按配置恢复桌面悬浮窗，并开始 0 点跨日巡检
+            todo::start(app.handle());
             display::apply_saved(app.handle());
             start_global_tracking(app.handle().clone());
             // 授权每日复核：本地 0 点 + 启动补检，发现码被作废/解绑就回到未激活
             license::start_watch(app.handle().clone());
+            // 自动更新：每天固定时刻检查一次 + 启动补查（只在用户点确认后才下载安装）
+            update::start_scheduler(app.handle().clone());
 
             Ok(())
         })
@@ -1890,12 +2486,13 @@ pub fn run() {
             config_get,
             config_set,
             config_pick_temp_dir,
-            window_resize,
+            window_shapes,
             window_fit,
             drag_start,
             drag_end,
             request_close,
-            open_context_menu,
+            context_menu_model,
+            context_menu_action,
             open_last_tool,
             notify_blur,
             open_settings_command,
@@ -1919,6 +2516,12 @@ pub fn run() {
             docs::docs_start,
             docs::docs_cancel,
             docs::docs_open_outdir,
+            translate::tr_text,
+            translate::tr_pick,
+            translate::tr_doc,
+            translate::tr_status,
+            translate::tr_download,
+            translate::tr_open_outdir,
             face::face_pick_group,
             face::face_inspect,
             face::face_status,
@@ -1943,6 +2546,32 @@ pub fn run() {
             idcard::id_start,
             idcard::id_cancel,
             idcard::id_open_outdir,
+            extract::ex_pick_folders,
+            extract::ex_start,
+            extract::ex_cancel,
+            extract::ex_open_result,
+            railway::rail_pick,
+            railway::rail_inspect,
+            railway::rail_status,
+            railway::rail_start,
+            railway::rail_cancel,
+            railway::rail_open_outdir,
+            roomlist::room_pick,
+            roomlist::room_inspect,
+            roomlist::room_start,
+            roomlist::room_cancel,
+            roomlist::room_open_outdir,
+            docdate::docdate_pick,
+            docdate::docdate_inspect,
+            docdate::docdate_start,
+            docdate::docdate_cancel,
+            docdate::docdate_open_outdir,
+            todo::todo_list,
+            todo::todo_add,
+            todo::todo_update,
+            todo::todo_delete,
+            todo::todo_float_set,
+            todo::todo_probe_tone,
             note::note_set_hotkey_recording,
             note::note_get_snip,
             note::note_snip_ready,
@@ -1976,6 +2605,8 @@ pub fn run() {
             cleanup::cdrive_action,
             cleanup::cache_scan,
             cleanup::cache_clean,
+            cleanup::startup_scan,
+            cleanup::startup_set,
             cleanup::apps_list,
             cleanup::apps_sizes,
             cleanup::apps_migrate,
@@ -1991,3 +2622,4 @@ pub fn run() {
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
 }
+

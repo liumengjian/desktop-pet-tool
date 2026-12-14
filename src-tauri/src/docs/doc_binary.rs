@@ -221,6 +221,18 @@ fn open_stream(name: &str, src: &Path) -> Result<Vec<u8>, String> {
 }
 
 fn blocks_from_doc(src: &Path) -> Result<Vec<Block>, String> {
+    let raw = doc_raw_text(src)?;
+    let text = sanitize(&raw);
+    let blocks = text_to_blocks(&text);
+    if blocks.is_empty() {
+        return Err("没有抽取到正文（可能是纯图片扫描件）".to_string());
+    }
+    Ok(blocks)
+}
+
+/// .doc 的正文原始字符流（还没解释控制字符）。
+/// 给需要保留表格结构的调用方用：单元格 0x07、行尾 0x07 0x07、段落 0x0D 都还在。
+pub fn doc_raw_text(src: &Path) -> Result<String, String> {
     let word_doc = open_stream("WordDocument", src)?;
     if word_doc.len() < 0x01AA {
         return Err("WordDocument 流过短，不是有效的 .doc".to_string());
@@ -237,14 +249,7 @@ fn blocks_from_doc(src: &Path) -> Result<Vec<Block>, String> {
     let preferred = if flags & 0x0200 != 0 { "1Table" } else { "0Table" };
     let fallback = if preferred == "1Table" { "0Table" } else { "1Table" };
     let table = open_stream(preferred, src).or_else(|_| open_stream(fallback, src))?;
-
-    let raw = raw_text(&word_doc, &table)?;
-    let text = sanitize(&raw);
-    let blocks = text_to_blocks(&text);
-    if blocks.is_empty() {
-        return Err("没有抽取到正文（可能是纯图片扫描件）".to_string());
-    }
-    Ok(blocks)
+    raw_text(&word_doc, &table)
 }
 
 /// 按内容判别：有的 .doc 其实是 RTF 或改了扩展名的 docx

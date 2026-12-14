@@ -86,6 +86,49 @@
     </div>
   </div>
 
+  <!-- 文档日期格式调整气泡（业务工具）：选文档 → 选日期写法 → 统一 → 完成 -->
+  <div id="ddBubble" class="bubble docs-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="ddBack" class="bubble-back hidden" data-i18n-title="docs.back" title="返回">‹</button>
+        <span class="bubble-title" data-i18n="dd.title">文档日期格式调整</span>
+      </div>
+      <button id="ddClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="ddBody">
+      <div id="ddList" class="docs-files"></div>
+
+      <div id="ddFormats" class="chip-row"></div>
+      <div id="ddHint" class="docs-hint"></div>
+
+      <div id="ddActions" class="docs-actions">
+        <button id="ddPick" class="link-btn" data-i18n="dd.pick">选择文档</button>
+        <button id="ddStart" class="primary-btn" data-i18n="dd.start" disabled>开始统一</button>
+      </div>
+
+      <div id="ddRun" class="hidden">
+        <div id="ddRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="ddRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="ddRunLabel"></span>
+          <span id="ddRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="ddCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="ddDone" class="hidden">
+        <div id="ddDoneMsg" class="docs-done-msg"></div>
+        <div id="ddResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="ddOpenDir" class="secondary-btn" data-i18n="docs.openDir">打开临时文件夹</button>
+          <button id="ddAgain" class="primary-btn" data-i18n="docs.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 文件查找气泡：名称模糊匹配 → 来源文件夹（留空 = 只查本机） → 打开或定位 -->
   <div id="fsBubble" class="bubble fs-bubble hidden">
     <div class="bubble-header">
@@ -112,6 +155,69 @@
       </div>
 
       <div id="fsResults" class="fs-results"></div>
+    </div>
+  </div>
+
+  <!-- 翻译气泡：目标语种直接铺在顶上，下面用滑块切「文本 / 文档」（源语言自动识别） -->
+  <div id="trBubble" class="bubble tr-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <span class="bubble-title" data-i18n="tr.title">翻译</span>
+      </div>
+      <button id="trClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="trBody">
+      <div class="tr-to-label" data-i18n="tr.toLang">译成</div>
+      <div id="trLangs" class="chip-row tr-langs"></div>
+
+      <div id="trSeg" class="tr-seg" data-mode="text">
+        <span class="tr-seg-thumb"></span>
+        <button id="trModeText" class="tr-seg-btn active" data-i18n="tr.tabText">文本</button>
+        <button id="trModeDoc" class="tr-seg-btn" data-i18n="tr.tabDoc">文档</button>
+      </div>
+
+      <div id="trTextWrap">
+        <textarea id="trInput" class="tr-input" data-i18n-placeholder="tr.placeholder"
+                  placeholder="粘贴或输入要翻译的文字（中文、英文、日文… 自动识别）" spellcheck="false"></textarea>
+      </div>
+
+      <div id="trDocWrap" class="hidden">
+        <div class="tr-doc-row">
+          <span id="trDocName" class="tr-doc-name" data-i18n="tr.docNone">还没有选择文件</span>
+          <button id="trDocPick" class="link-btn" data-i18n="tr.pick">选择文件</button>
+        </div>
+        <div id="trDocHint" class="docs-hint"></div>
+      </div>
+
+      <div id="trRun" class="hidden">
+        <div class="progress-bar"><div id="trRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="trRunLabel"></span>
+          <span id="trRunPct">0%</span>
+        </div>
+      </div>
+
+      <div id="trActions" class="docs-actions">
+        <span id="trStat" class="fs-stat"></span>
+        <button id="trStart" class="primary-btn" data-i18n="tr.start" disabled>翻译</button>
+      </div>
+
+      <div id="trResult" class="tr-result hidden">
+        <div id="trResultText" class="tr-result-text"></div>
+        <div class="docs-actions">
+          <button id="trCopy" class="link-btn" data-i18n="tr.copy">复制</button>
+          <span id="trCopyTip" class="fs-stat"></span>
+          <button id="trRetry" class="link-btn" data-i18n="tr.again">再翻一个</button>
+        </div>
+      </div>
+
+      <div id="trDone" class="hidden">
+        <div id="trDoneMsg" class="docs-done-msg"></div>
+        <div class="docs-actions">
+          <button id="trOpenDir" class="secondary-btn" data-i18n="tr.openDir">打开临时文件夹</button>
+          <button id="trAgain" class="primary-btn" data-i18n="tr.again">再翻一个</button>
+        </div>
+      </div>
     </div>
   </div>
 
@@ -329,6 +435,151 @@
     </div>
   </div>
 
+  <!-- 铁路订车单信息提取：行程信息提示 PDF/图片 → 按旅客透视的座位表 -->
+  <div id="railBubble" class="bubble album-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="railBack" class="bubble-back hidden" data-i18n-title="rail.back" title="返回">‹</button>
+        <span id="railTitle" class="bubble-title" data-i18n="rail.title">铁路订车单信息提取</span>
+      </div>
+      <button id="railClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="railBody">
+      <div id="railPickRow" class="docs-actions">
+        <button id="railPick" class="link-btn" data-i18n="rail.pick">选择文件</button>
+        <span id="railCount" class="face-count">0</span>
+      </div>
+      <div id="railList" class="face-list"></div>
+
+      <div id="railHint" class="docs-hint"></div>
+      <div id="railActions" class="docs-actions">
+        <span></span>
+        <button id="railStart" class="primary-btn" data-i18n="rail.start" disabled>开始提取</button>
+      </div>
+
+      <div id="railRun" class="hidden">
+        <div id="railRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="railRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="railRunLabel"></span>
+          <span id="railRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="railCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="railDone" class="hidden">
+        <div id="railDoneMsg" class="docs-done-msg"></div>
+        <div id="railResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="railOpenDir" class="secondary-btn" data-i18n="rail.openDir">打开临时文件夹</button>
+          <button id="railAgain" class="primary-btn" data-i18n="rail.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 台湾分房表信息提取：分房表 doc/docx → 客人信息 xlsx（纯规则解析，不联网） -->
+  <div id="roomBubble" class="bubble album-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="roomBack" class="bubble-back hidden" data-i18n-title="room.back" title="返回">‹</button>
+        <span id="roomTitle" class="bubble-title" data-i18n="room.title">台湾分房表信息提取</span>
+      </div>
+      <button id="roomClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="roomBody">
+      <div id="roomPickRow" class="docs-actions">
+        <button id="roomPick" class="link-btn" data-i18n="room.pick">选择分房表</button>
+        <span id="roomCount" class="face-count">0</span>
+      </div>
+      <div id="roomList" class="face-list"></div>
+
+      <div id="roomHint" class="docs-hint"></div>
+      <div id="roomActions" class="docs-actions">
+        <span></span>
+        <button id="roomStart" class="primary-btn" data-i18n="room.start" disabled>开始提取</button>
+      </div>
+
+      <div id="roomRun" class="hidden">
+        <div id="roomRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="roomRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="roomRunLabel"></span>
+          <span id="roomRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="roomCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="roomDone" class="hidden">
+        <div id="roomDoneMsg" class="docs-done-msg"></div>
+        <div id="roomResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="roomOpenDir" class="secondary-btn" data-i18n="room.openDir">打开临时文件夹</button>
+          <button id="roomAgain" class="primary-btn" data-i18n="room.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 文件提取：选多个文件夹 → 递归挖出全部文件 → 平铺打进「文件提取结果.zip」（临时文件夹） -->
+  <div id="exBubble" class="bubble album-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="exBack" class="bubble-back hidden" data-i18n-title="ex.back" title="返回">‹</button>
+        <span id="exTitle" class="bubble-title" data-i18n="ex.title">文件提取</span>
+      </div>
+      <button id="exClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="exBody">
+      <div class="docs-actions">
+        <button id="exPick" class="link-btn" data-i18n="ex.pick">选择文件夹</button>
+        <span id="exCount" class="face-count">0</span>
+      </div>
+      <div id="exList" class="face-list"></div>
+
+      <div id="exOptions">
+        <label class="shred-opt ex-move">
+          <input id="exMove" type="checkbox">
+          <span data-i18n="ex.move">移动（删除原文件）</span>
+        </label>
+
+        <input id="exExts" class="url-input ex-exts" data-i18n-placeholder="ex.extPlaceholder"
+               placeholder="只提取这些类型，如 jpg,png,pdf（留空 = 全部）" autocomplete="off" spellcheck="false">
+      </div>
+
+      <div id="exHint" class="docs-hint"></div>
+      <div id="exActions" class="docs-actions">
+        <span></span>
+        <button id="exStart" class="primary-btn" data-i18n="ex.start" disabled>开始提取</button>
+      </div>
+
+      <div id="exRun" class="hidden">
+        <div id="exRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="exRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="exRunLabel"></span>
+          <span id="exRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="exCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="exDone" class="hidden">
+        <div id="exDoneMsg" class="docs-done-msg"></div>
+        <div id="exResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="exOpenDir" class="secondary-btn" data-i18n="ex.openDir">打开临时文件夹</button>
+          <button id="exAgain" class="primary-btn" data-i18n="ex.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 文件粉碎气泡：资源管理器右键带进来的文件 / 文件夹 → 确认 → 随机覆盖后删除 -->
   <div id="shredBubble" class="bubble shred-bubble hidden">
     <div class="bubble-header">
@@ -412,6 +663,60 @@
         <button id="dispDone" class="secondary-btn" data-i18n="disp.done">完成</button>
       </div>
     </div>
+  </div>
+
+  <!-- 今日待办气泡：月历选日 → 当日清单（增删改 / 勾选）；今天之前只读，可开桌面悬浮 -->
+  <div id="todoBubble" class="bubble todo-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <span class="bubble-title" data-i18n="todo.title">今日待办</span>
+      </div>
+      <div class="todo-head-right">
+        <label id="todoFloatLabel" class="todo-switch" data-i18n-title="todo.float" title="悬浮在桌面">
+          <input id="todoFloatOn" type="checkbox">
+          <span class="todo-switch-track"><span class="todo-switch-dot"></span></span>
+          <span class="todo-switch-text" data-i18n="todo.floatShort">桌面悬浮</span>
+        </label>
+        <button id="todoClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
+    </div>
+    <div id="todoBody">
+      <div class="todo-cal-head">
+        <button id="todoPrev" class="todo-nav" data-i18n-title="todo.prev" title="上个月">‹</button>
+        <button id="todoMonth" class="todo-month" data-i18n-title="todo.today" title="回到今天"></button>
+        <button id="todoNext" class="todo-nav" data-i18n-title="todo.next" title="下个月">›</button>
+      </div>
+      <div class="todo-week">
+        <span data-i18n="todo.wd1">一</span>
+        <span data-i18n="todo.wd2">二</span>
+        <span data-i18n="todo.wd3">三</span>
+        <span data-i18n="todo.wd4">四</span>
+        <span data-i18n="todo.wd5">五</span>
+        <span data-i18n="todo.wd6">六</span>
+        <span data-i18n="todo.wd7">日</span>
+      </div>
+      <div id="todoGrid" class="todo-grid"></div>
+
+      <div class="todo-day-head">
+        <span id="todoDayLabel" class="todo-day-label"></span>
+        <span id="todoDayStat" class="todo-stat"></span>
+      </div>
+      <div id="todoList" class="todo-list"></div>
+
+      <div id="todoAddRow" class="todo-add-row">
+        <input id="todoInput" class="url-input" data-i18n-placeholder="todo.placeholder"
+               placeholder="写一条待办，回车保存" maxlength="200" autocomplete="off" spellcheck="false">
+        <button id="todoAddBtn" class="primary-btn todo-add-btn" data-i18n="todo.add">添加</button>
+      </div>
+      <div id="todoHint" class="docs-hint"></div>
+    </div>
+  </div>
+
+  <!-- 右键悬浮球的自定义菜单：圆角白面板 + 悬浮高亮 + 向左展开的子菜单。
+       内容由 renderer.js 按后端返回的菜单模型现建，这里只留承载节点。 -->
+  <div id="ctxMenu" class="ctx-layer hidden">
+    <div class="ctx-panel ctx-root"></div>
+    <div class="ctx-panel ctx-sub hidden"></div>
   </div>
 
   <!-- 圆形悬浮主体：由 emotion-ball 引擎绘制球体与表情，始终显示 -->

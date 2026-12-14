@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>今日待办</title>
+<style>
+  :root {
+    --ok: #4c8bf5;
+  }
+  /* 两套配色：Rust 那边每 2 秒采一次窗户外侧的桌面亮度，亮背景走浅色玻璃、
+     暗背景走深色玻璃，这样压在白色壁纸和黑色终端上都能看清。 */
+  body[data-tone="light"] {
+    --ink: #22252b;
+    --ink-2: #4b5059;
+    --ink-3: #767c86;
+    --line: rgba(0, 0, 0, 0.09);
+    --accent: #45494f;
+    --card-a: rgba(253, 253, 254, 0.74);
+    --card-b: rgba(252, 252, 253, 0.60);
+    --edge: rgba(0, 0, 0, 0.06);
+    --panel-shadow: 0 4px 14px rgba(0, 0, 0, 0.07);
+    --tshadow: none;
+    --hover: rgba(0, 0, 0, 0.05);
+    --chk-border: rgba(0, 0, 0, 0.3);
+    --chk-bg: rgba(255, 255, 255, 0.85);
+  }
+  body[data-tone="dark"] {
+    --ink: rgba(255, 255, 255, 0.95);
+    --ink-2: rgba(255, 255, 255, 0.7);
+    --ink-3: rgba(255, 255, 255, 0.5);
+    --line: rgba(255, 255, 255, 0.13);
+    --accent: rgba(255, 255, 255, 0.72);
+    --card-a: rgba(24, 26, 31, 0.42);
+    --card-b: rgba(24, 26, 31, 0.26);
+    --edge: rgba(255, 255, 255, 0.10);
+    --panel-shadow: 0 10px 26px rgba(0, 0, 0, 0.30);
+    --tshadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+    --hover: rgba(255, 255, 255, 0.08);
+    --chk-border: rgba(255, 255, 255, 0.5);
+    --chk-bg: rgba(255, 255, 255, 0.1);
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body {
+    background: transparent;
+    overflow: hidden;
+    font-family: -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif;
+    font-size: 12.5px;
+    color: var(--ink);
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+    transition: color 0.2s ease;
+  }
+
+  /* 毛玻璃面板：桌面模糊交给系统 acrylic，卡片浓淡由 --card-a/--card-b 决定 */
+  .glass {
+    width: 100%;
+    padding: 11px 13px 12px;
+    border-radius: 12px;
+    background: linear-gradient(170deg, var(--card-a), var(--card-b));
+    border: 1px solid var(--edge);
+    box-shadow: var(--panel-shadow);
+    backdrop-filter: blur(24px) saturate(150%);
+    text-shadow: var(--tshadow);
+    transition: background 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+  }
+
+  .head {
+    display: flex; align-items: center; gap: 6px;
+    padding-bottom: 9px; margin-bottom: 7px;
+    border-bottom: 1px solid var(--line);
+    cursor: grab;
+  }
+  .head:active { cursor: grabbing; }
+  .head .dot {
+    width: 6px; height: 6px; border-radius: 50%; background: var(--accent); flex: none;
+  }
+  .head .name { font-size: 12.5px; font-weight: 600; letter-spacing: 0.2px; flex: none; }
+  .head .date {
+    font-size: 11px; color: var(--ink-3); margin-left: 2px; min-width: 0; flex: 1;
+    overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .head .stat { margin-left: auto; font-size: 11px; color: var(--ink-3); flex: none; }
+  .hide {
+    flex: none; width: 18px; height: 18px; border: none; background: transparent;
+    border-radius: 5px; color: var(--ink-3); font-size: 13px; line-height: 1; cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .hide:hover { background: var(--hover); color: var(--ink); }
+
+  .items { display: flex; flex-direction: column; gap: 1px; max-height: 440px; overflow-y: auto; }
+  .items::-webkit-scrollbar { width: 5px; }
+  .items::-webkit-scrollbar-thumb { background: var(--ink-3); opacity: 0.5; border-radius: 3px; }
+
+  .item { display: flex; align-items: flex-start; gap: 8px; padding: 6px 4px; border-radius: 7px; }
+  .item:hover { background: var(--hover); }
+  .chk {
+    flex: none; width: 15px; height: 15px; margin-top: 1px; border-radius: 50%;
+    border: 1.5px solid var(--chk-border); background: var(--chk-bg); cursor: pointer;
+    position: relative; transition: background 0.15s ease, border-color 0.15s ease;
+  }
+  .chk:hover { border-color: var(--ink-2); }
+  .chk::after {
+    content: ""; position: absolute; inset: 0; opacity: 0;
+    background: no-repeat center/8px 8px
+      url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='white' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M1.8 5.2 4 7.4 8.2 3.2'/></svg>");
+  }
+  .item.done .chk { background: var(--ok); border-color: var(--ok); }
+  .item.done .chk::after { opacity: 1; }
+  .txt { flex: 1; min-width: 0; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
+  .item.done .txt { color: var(--ink-3); text-decoration: line-through; text-decoration-color: currentColor; }
+
+  .empty { padding: 16px 2px 14px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
+  .msg { padding: 14px 2px 12px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body data-tone="light">
+  <div class="glass">
+    <div class="head" data-tauri-drag-region>
+      <span class="dot" data-tauri-drag-region></span>
+      <span class="name" id="name" data-tauri-drag-region>今日待办</span>
+      <span class="date" id="date" data-tauri-drag-region></span>
+      <span class="stat" id="stat" data-tauri-drag-region></span>
+      <button class="hide" id="hide" title="隐藏悬浮窗">×</button>
+    </div>
+    <div class="items" id="items"></div>
+  </div>
+
+<script src="i18n.js"></script>
+<script>
+(() => {
+  const invoke = window.__TAURI__.core.invoke;
+  const listen = window.__TAURI__.event.listen;
+  const appWin = window.__TAURI__.window;
+  const T = (key, vars) => window.I18N.t(key, vars);
+
+  let today = '';
+  let items = [];
+  let skipEventUntil = 0;
+  const $ = (id) => document.getElementById(id);
+  const pad = (n) => String(n).padStart(2, '0');
+  const ymd = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  const parse = (s) => new Date(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10));
+
+  const WEEK_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const WEEK_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function renderHead() {
+    $('name').textContent = T('todo.title');
+    $('hide').title = T('todo.floatHide');
+    if (today) {
+      const dt = parse(today);
+      $('date').textContent = T('todo.dayLabel', {
+        m: dt.getMonth() + 1,
+        d: dt.getDate(),
+        wd: window.I18N.isEn() ? WEEK_EN[dt.getDay()] : WEEK_ZH[dt.getDay()],
+      });
+    }
+  }
+
+  // 跟随背后的桌面：亮背景用浅色玻璃，暗背景用深色玻璃
+  let tone = '';
+  async function probeTone() {
+    try {
+      const t = await invoke('todo_probe_tone');
+      if ((t === 'light' || t === 'dark') && t !== tone) {
+        tone = t;
+        document.body.dataset.tone = t;
+      }
+    } catch (e) {
+      /* 采样失败就保持当前配色 */
+    }
+  }
+
+
+  function render() {
+    renderHead();
+    const box = $('items');
+    box.replaceChildren();
+    const total = items.length;
+    const done = items.filter((x) => x.done).length;
+    $('stat').textContent = total ? `${done}/${total}` : '';
+
+    if (!total) {
+      const empty = document.createElement('div');
+      empty.className = 'empty';
+      empty.textContent = T('todo.floatEmpty');
+      box.appendChild(empty);
+      fitWindow();
+      return;
+    }
+
+    items.forEach((it) => {
+      const row = document.createElement('div');
+      row.className = 'item' + (it.done ? ' done' : '');
+
+      const chk = document.createElement('button');
+      chk.className = 'chk';
+      chk.type = 'button';
+      chk.title = it.done ? T('todo.undo') : T('todo.done');
+      chk.addEventListener('click', () => toggle(it));
+
+      const txt = document.createElement('span');
+      txt.className = 'txt';
+      txt.textContent = it.content;
+
+      row.append(chk, txt);
+      box.appendChild(row);
+    });
+    fitWindow();
+  }
+
+  // 窗口高度跟着内容走：条目少就矮一点，多了到 440 后内部滚动
+  let fitTimer = null;
+  let lastH = 0;
+  function fitWindow() {
+    clearTimeout(fitTimer);
+    fitTimer = setTimeout(() => {
+      // 取整要往下取：窗口比内容高出来的那条会露出桌面，在白底上就是一根白线
+      const h = Math.floor(document.querySelector('.glass').getBoundingClientRect().height);
+      const target = Math.max(120, Math.min(560, h));
+      if (Math.abs(target - lastH) < 2) return;   // 高度没变就不折腾窗口
+      lastH = target;
+      const LogicalSize = appWin.LogicalSize;
+      appWin.getCurrentWindow().setSize(new LogicalSize(320, target)).catch(() => {});
+    }, 30);
+  }
+
+  async function load() {
+    try {
+      const list = await invoke('todo_list', { from: today, to: today });
+      items = (list || []).map((it) => ({
+        id: Number(it.id),
+        day: String(it.day || '').slice(0, 10),
+        content: String(it.content || ''),
+        done: !!it.done,
+      }));
+      render();
+    } catch (e) {
+      const box = $('items');
+      box.replaceChildren();
+      const msg = document.createElement('div');
+      msg.className = 'msg';
+      msg.textContent = T('todo.loadFailed', { err: String(e) });
+      box.appendChild(msg);
+      $('stat').textContent = '';
+      fitWindow();
+    }
+  }
+
+  async function toggle(it) {
+    // 自己发起的改动会带 todo-changed 回来，短暂屏蔽避免重复拉取
+    skipEventUntil = Date.now() + 800;
+    it.done = !it.done;
+    render();
+    try {
+      await invoke('todo_update', { id: it.id, done: it.done });
+    } catch (e) {
+      it.done = !it.done;
+      render();
+    }
+  }
+
+  // 拖动走 Tauri 自带的 drag-region（对应 .head 上的 data-tauri-drag-region）
+  $('hide').addEventListener('click', () => {
+    invoke('todo_float_set', { on: false }).catch(() => {});
+  });
+
+  // 别处改了待办（气泡里增删改）：静默刷新
+  listen('todo-changed', () => {
+    if (Date.now() < skipEventUntil) return;
+    load();
+  });
+
+  // 跨过 0 点：换成新一天的待办
+  listen('todo-day-changed', (e) => {
+    today = String(e.payload || ymd(new Date()));
+    load();
+  });
+
+  // 设置里换了语言：只换文案，不动数据
+  listen('config-changed', (e) => {
+    const lang = (e.payload || {}).lang === 'en' ? 'en' : 'zh';
+    window.I18N.setLang(lang);
+    render();
+  });
+
+  (async () => {
+    try {
+      const cfg = await invoke('config_get');
+      window.I18N.setLang(cfg && cfg.lang === 'en' ? 'en' : 'zh');
+    } catch (e) {
+      window.I18N.setLang('zh');
+    }
+    today = ymd(new Date());
+    window.I18N.applyStatic();
+    await load();
+    // 先采一次定配色，之后每 2 秒自动跟一次（换壁纸、挪到别的窗口上都能跟上）
+    await probeTone();
+    setInterval(probeTone, 2000);
+  })();
+})();
+</script>
+</body>
+</html>
+
+
+

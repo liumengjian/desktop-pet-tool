@@ -379,7 +379,8 @@ TW_BAO_RE = re.compile(r"\b\d{8}\b")
 RETURN_RE = re.compile(r"\b[HMhm]\d{8,10}\b")
 OFFICER_RE = re.compile(r"军字第\s*([0-9A-Za-z]+)\s*号")
 DATE_RE = re.compile(
-    r"(\d{4})\s*[年/\-./]\s*(\d{1,2})\s*[月/\-./]\s*(\d{1,2})\s*日?"
+    r"(?P<y>\d{4})\s*[年/\-./]\s*(?P<m>\d{1,2})\s*[月/\-./]\s*(?P<d>\d{1,2})\s*日?"
+    r"|(?P<d2>\d{1,2})\s*[/\-./]\s*(?P<m2>\d{1,2})\s*[/\-./]\s*(?P<y2>\d{4})"
 )
 CN_NAME_RE = re.compile(r"[\u4e00-\u9fa5]{2,4}")
 
@@ -421,11 +422,13 @@ _NON_BIRTH_RE = re.compile(
 
 
 def _date_iso(t):
-    """从一行文本提取日期，支持 YYYY-MM-DD 与 DD MMM YYYY；取不到返回空串。"""
+    """从一行文本提取日期，支持 YYYY-MM-DD、DD/MM/YYYY 与 DD MMM YYYY；取不到返回空串。"""
     m = DATE_RE.search(t)
     if m:
-        y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
-        return f"{y}-{mo:02d}-{d:02d}"
+        y = m.group("y") or m.group("y2")
+        mo = m.group("m") or m.group("m2")
+        d = m.group("d") or m.group("d2")
+        return f"{y}-{int(mo):02d}-{int(d):02d}"
     m = D_M_Y_RE.search((t or "").upper())
     if m:
         d, mon, y = m.group(1), m.group(2), m.group(3)
@@ -434,7 +437,7 @@ def _date_iso(t):
     return ""
 
 
-# 生日年份区间：1900 年至当前年 -5（含随团儿童，排除婴幼儿与近五年签发日期）；
+# 生日年份区间：1900 年至当前年（含随团幼儿/婴儿）；
 # 签发/截止/核准日期不靠年份排除，而是就近匹配 ISSUE/EXPIRY 等标签行。
 _BIRTH_MIN_YEAR = 1900
 
@@ -443,7 +446,7 @@ def _birth_year_ok(iso):
     if not iso or not iso[:4].isdigit():
         return False
     year = int(iso[:4])
-    return _BIRTH_MIN_YEAR <= year <= date.today().year - 5
+    return _BIRTH_MIN_YEAR <= year <= date.today().year
 
 
 def _near_non_bith(lines, i):
@@ -488,16 +491,13 @@ def _parse_birth(lines):
         if cands:
             return min(cands)[1]
 
-    # 2) 兜底：年份在前的中文日期（台胞证版式），跳过非生日标签行与 20xx 日期
+    # 2) 兜底：DD/MM/YYYY 或中文日期，跳过非生日标签行与 20xx 日期
     for i, t in enumerate(texts):
         if _NON_BIRTH_RE.search(t or "") or _near_non_bith(lines, i):
             continue
-        m = DATE_RE.search(t)
-        if m:
-            y, mo, d = m.group(1), int(m.group(2)), int(m.group(3))
-            iso = f"{y}-{mo:02d}-{d:02d}"
-            if _birth_year_ok(iso):
-                return iso
+        iso = _date_iso(t)
+        if _birth_year_ok(iso):
+            return iso
     return ""
 
 
@@ -556,6 +556,8 @@ COUNTRIES = {"MYS": "马来西亚", "MALAYSIA": "马来西亚", "CHN": "中国",
              "SGP": "新加坡", "SINGAPORE": "新加坡",
              "USA": "美国", "GBR": "英国", "IND": "印度", "IDN": "印度尼西亚",
              "THA": "泰国", "PHL": "菲律宾", "JPN": "日本", "KOR": "韩国",
+             "VNM": "越南", "VIETNAM": "越南", "VIETNAMESE": "越南",
+             "VIETNAM/VIETNAMESE": "越南", "VITNAM/VIETNAMESE": "越南",
              # 台湾地区证件：护照 MRZ 国籍码 TWN / 印刷体 REPUBLIC OF CHINA
              "TWN": "中国台湾", "TAIWAN": "中国台湾", "ROC": "中国台湾",
              "REPUBLICOFCHINA": "中国台湾", "REPUBLICOECHINA": "中国台湾",
@@ -566,7 +568,8 @@ def _gender_from_text(t):
     """从一行文本解析性别。
 
     支持：中文 男/女；英文孤立 M/F；印尼护照组合 L/M（L=laki-laki 男）、
-    P/F（P=perempuan 女），组合值取首位字母判定。
+    P/F（P=perempuan 女）；越南护照组合 NAM/M（男）、NU/F（女）——越南写法
+    斜杠后才是性别码（M/F），前面 NAM/NU 是越南语男/女词，不按首字母判。
     孤立 L、P 不采信——它们在护照上常是证件类型（Passport）或标签残片。
     拿不到返回空串。
     """
@@ -580,6 +583,14 @@ def _gender_from_text(t):
     if not s:
         return ""
     if "/" in t:
+        # 越南：NAM/M、NU/F，斜杠后是单个性别码；印尼：L/M、P/F，取首字母。
+        raw_parts = [p for p in re.split(r"[/\-]", t.upper()) if p]
+        after = re.sub(r"[^A-Z]", "", raw_parts[-1]) if raw_parts else ""
+        if after == "M":
+            return "男"
+        if after == "F":
+            return "女"
+        # 斜杠后不是单个 M/F（多为双语标签长行），不按首字母猜，避免误判。
         first = s[0]
         if first in ("L", "M"):
             return "男"
@@ -589,12 +600,19 @@ def _gender_from_text(t):
         return "男"
     if s == "F":
         return "女"
+    # 印尼/越南证件在 OCR 把斜杠吞掉时，常见三字母残片 PIF（P/F）、LMI（L/M）。
+    # 这里只采信能明确归到女/男的残片；P 既可能是 Perempuan 也可能是 Passport，单独出现不判。
+    if s == "PIF" or s == "PF":
+        return "女"
+    if s == "LMI" or s == "LM":
+        return "男"
     return ""
 
 
 # 国籍字段里混进的标签词根，不算国籍值
 _COUNTRY_LABEL_RE = re.compile(
-    r"NATIO|NATON|NATLON|NAIO|NALIT|PASSPORT|NAME|NAMA|SEX|TYPE|CODE|NEGARA|KEWARGAN")
+    r"NATIO|NATON|NATLON|NAIO|NALIT|PASSPORT|NAME|NAMA|SEX|TYPE|CODE|NEGARA|KEWARGAN"
+    r"|BIRTH|BIH|LAHIR|DATE|NGAYSINH|SINH|GENDER|HO|TEN|GIAOTHUONG")
 
 
 def _country(value):
@@ -605,6 +623,11 @@ def _country(value):
     key = re.sub(r"[^A-Z0-9]", "", raw.upper())
     if key in COUNTRIES:
         return COUNTRIES[key]
+    # 双国籍写法（如 VIETNAM/VIETNAMESE）按斜杠分段逐段查
+    for part in re.split(r"[/\-]", raw.upper()):
+        part = re.sub(r"[^A-Z0-9]", "", part)
+        if part in COUNTRIES:
+            return COUNTRIES[part]
     # 标签残留（如 /Naionality）或过短乱码不当作国籍
     if _COUNTRY_LABEL_RE.search(key) or len(key) < 3:
         return ""
@@ -617,11 +640,12 @@ def _fallback_nationality(lines):
     for t, _ in lines:
         if not t:
             continue
-        key = re.sub(r"[^A-Z0-9]", "", t.upper())
-        if _COUNTRY_LABEL_RE.search(key) or len(key) < 3:
-            continue
-        if key in COUNTRIES:
-            return COUNTRIES[key]
+        for part in re.split(r"[/\-]", t.upper()):
+            key = re.sub(r"[^A-Z0-9]", "", part)
+            if _COUNTRY_LABEL_RE.search(key) or len(key) < 3:
+                continue
+            if key in COUNTRIES:
+                return COUNTRIES[key]
     return ""
 
 # 姓名区域里不该当成姓名的词：证件标题、字段标签、国名/国别码
@@ -720,6 +744,24 @@ def split_name_by_gap(img, box, raw):
     joined = "".join(_letters(x) for x in words)
     if abs(len(joined) - len(_letters(raw))) > 2:
         return raw
+    # 分块二次识别容易把同一词重切成单字残片（如 DELVIN 被切成 DELVI/N）。
+    # 若某块只有 1 个字母，优先把它并入相邻块；合并后仍只是残片时，再退回 OCR 原整行，
+    # 避免姓名里出现 “DELVI N” 这类错误空格。
+    if any(len(_letters(x)) <= 1 for x in words) and len(words) >= 2:
+        merged = []
+        i = 0
+        while i < len(words):
+            if len(_letters(words[i])) <= 1 and merged:
+                merged[-1] = _letters(merged[-1]) + _letters(words[i])
+            elif len(_letters(words[i])) <= 1 and i + 1 < len(words):
+                merged.append(_letters(words[i]) + _letters(words[i + 1]))
+                i += 1
+            else:
+                merged.append(_letters(words[i]))
+            i += 1
+        if not any(len(x) <= 1 for x in merged):
+            return " ".join(merged)
+        return raw
     return " ".join(words)
 
 
@@ -817,14 +859,16 @@ def _cn_name(lines, texts):
 def _visual_name(lines, texts, img=None):
     """从「姓名那一行」读印刷体姓名（MRZ 只给姓/名顺序，印刷体才是客人要求的样子）。
 
-    优先取姓名标签（NAMA LENGKAP / FULL NAME / NAME）正下方邻近的字母行；
-    标签缺失时退回「PASSPOR(T) 标题与出生日期行之间最宽的纯字母行」。
-    标题/标签/国名/出生地等残片一律排除。找不到返回空，交给 MRZ 兜底。
+    优先取姓名标签（NAMA LENGKAP / FULL NAME / NAME / Surname / Given names）
+    正下方邻近的字母行；标签缺失时退回「PASSPOR(T) 标题与出生日期行之间最宽的纯字母行」。
+    越南版式把姓、名分两行印刷（Ho/Surname 在上、Chđmvàtên/Given names 在下），
+    按两个标签各自定位对应的姓行、名行，再按上下顺序拼回。
+    标题/标签/国名/侧边水印碎片一律排除。找不到返回空，交给 MRZ 兜底。
     """
     header_y = None
     header_h = 1.0
     dob_y = None
-    label_box = None
+    label_boxes = []  # (box, label_text)
     for i, (_t, box) in enumerate(lines):
         if box is None:
             continue
@@ -835,54 +879,123 @@ def _visual_name(lines, texts, img=None):
         if re.search(r"\d{1,2}\s*[A-Z]{3}\s*\d{4}", _norm(texts[i])):
             if dob_y is None or top < dob_y:
                 dob_y = top
-        if label_box is None and _NAME_FIELD_RE.search(_norm(_t).upper()):
-            label_box = box
+        if _NAME_FIELD_RE.search(_norm(_t).upper()):
+            label_boxes.append((box, _norm(_t).upper()))
 
-    def near_label(box):
-        if label_box is None:
-            return False
-        ltop = float(label_box[:, 1].min())
-        lbot = float(label_box[:, 1].max())
-        lh = max(1.0, float(np.ptp(label_box[:, 1])))
-        y = float(box[:, 1].mean())
-        return ltop - 0.3 * lh <= y <= lbot + 2.2 * lh
+    def name_candidates():
+        """产出 (x_min, y, w, raw, box)，已排除标签/码值/侧边碎片。"""
+        out = []
+        for i, (_t, box) in enumerate(lines):
+            if box is None:
+                continue
+            raw = texts[i]
+            alpha = _letters(raw)
+            if len(alpha) < 2 or re.search(r"[0-9]", raw):
+                continue
+            # 双语字段标签行（如 No.Pengenalan/IdentityNo.）必带 / 或 .，不是姓名
+            if "/" in raw or "." in raw:
+                continue
+            if alpha in _NAME_STOP or alpha in COUNTRIES:
+                continue
+            words = [w for w in re.split(r"\s+", raw.strip()) if w]
+            if any(_letters(w) in _NAME_STOP or _letters(w) in COUNTRIES for w in words):
+                continue
+            # 单字母词多为 OCR 残片（如把 SHU-HUI 切成 S），整行丢弃；
+            # 越南护照的姓常只有一两个字母（LÊ / VŨ），单字母词不在此列。
+            if any(len(_letters(w)) < 2 for w in words) and len(alpha) >= 3:
+                continue
+            if any(s in alpha for s in _NAME_STOP_SUB):
+                continue
+            top = float(box[:, 1].min())
+            bottom = float(box[:, 1].max())
+            if header_y is not None and top < header_y + header_h * 0.6:
+                continue
+            if dob_y is not None and bottom > dob_y:
+                continue
+            # 姓名行通常横跨证件左侧正文区；上半页说明/批注里的残片宽度明显更小，
+            # 且常常落在右侧。先按候选宽度和左缘过滤，避免把说明区残片选成姓名。
+            x_min = float(box[:, 0].min())
+            w = float(box[:, 0].max() - box[:, 0].min())
+            if label_boxes:
+                # 有 NAMA/FULL NAME 标签时，只取标签下方邻近、字号相近的候选；
+                # 上半页说明批注残片虽然可能左缘接近，但字号更小、位置更高，不能入选。
+                lx = min(float(lb[:, 0].min()) for lb, _ in label_boxes)
+                lh = max(float(np.ptp(lb[:, 1])) for lb, _ in label_boxes)
+                if abs(x_min - lx) > lh * 3:
+                    continue
+                if w < lh * 1.2:
+                    continue
+            if len(alpha) < 5 and w < header_h * 1.6:
+                continue
+            y = float(box[:, 1].mean())
+            out.append((x_min, y, w, raw.strip(), box))
+        return out
 
-    anchored, plain = [], []
-    for i, (_t, box) in enumerate(lines):
-        if box is None:
-            continue
-        raw = texts[i]
-        alpha = _letters(raw)
-        if len(alpha) < 3 or re.search(r"[0-9]", raw):
-            continue
-        # 双语字段标签行（如 No.Pengenalan/IdentityNo.）必带 / 或 .，不是姓名
-        if "/" in raw or "." in raw:
-            continue
-        if alpha in _NAME_STOP or len(alpha) < 3:
-            continue
-        # 允许「ANG HO SENG」这种带空格的名字，但拒绝一整行的其它字段值
-        words = [w for w in re.split(r"\s+", raw.strip()) if w]
-        if any(_letters(w) in _NAME_STOP for w in words):
-            continue
-        # 单字母词多为 OCR 残片（如把 SHU-HUI 切成 S），整行丢弃
-        if any(len(_letters(w)) < 2 for w in words):
-            continue
-        if any(s in alpha for s in _NAME_STOP_SUB):
-            continue
-        top = float(box[:, 1].min())
-        bottom = float(box[:, 1].max())
-        if header_y is not None and top < header_y + header_h * 0.6:
-            continue
-        if dob_y is not None and bottom > dob_y:
-            continue
-        w = float(box[:, 0].max() - box[:, 0].min())
-        (anchored if near_label(box) else plain).append((w, raw.strip(), box))
-
-    pool = anchored or plain
-    if not pool:
+    cands = name_candidates()
+    if not cands:
         return ""
-    pool.sort(key=lambda x: x[0], reverse=True)
-    _, raw, box = pool[0]
+
+    # 只剔除明显落在最左列的碎片（装订孔/水印残片）；不按中位数砍正常姓名行，
+    # 避免误伤其它国家证件里缩进排版的姓名。左缘取候选左缘的 1/4 分位作下限。
+    if len(cands) >= 2:
+        xs = sorted(x[0] for x in cands)
+        x_floor = xs[len(xs) // 4]
+        cands = [c for c in cands if c[0] >= x_floor - 25]
+    if not cands:
+        return ""
+
+    # 姓名行通常是标题区到生日行之间最宽的一行；上半页说明/批注里的残片宽度明显更小。
+    # 先按宽度砍掉明显碎词，避免把 NEEN 这类 OCR 残片选成姓名。
+    cands.sort(key=lambda c: c[2], reverse=True)
+    widest = cands[0][2]
+    cands = [c for c in cands if c[2] >= widest * 0.45]
+    if not cands:
+        return ""
+
+    # 按标签锚点分组：姓标签(SURNAME/HO)取其下方邻近，名标签(GIVEN)取其下方邻近。
+    # 按标签文本归类，不比较 numpy 数组（数组参与 ==/in 会触发 truth-value 歧义）。
+    def _is_surname(t):
+        return bool(re.search(r"SURNAME|HO\b|HỌ|HÖ", t))
+    surname_boxes = [(b, t) for b, t in label_boxes if _is_surname(t)]
+    given_boxes = [(b, t) for b, t in label_boxes if not _is_surname(t)]
+
+    def rows_near(label_boxes, below=True):
+        rows = []
+        for lb, _lt in label_boxes:
+            ltop = float(lb[:, 1].min())
+            lbot = float(lb[:, 1].max())
+            lh = max(1.0, float(np.ptp(lb[:, 1])))
+            lx = float(lb[:, 0].min())
+            for x_min, y, w, raw, box in cands:
+                if below:
+                    ok = lbot - 0.3 * lh <= y <= lbot + 3.2 * lh
+                else:
+                    ok = ltop - 3.2 * lh <= y <= lbot + 0.3 * lh
+                if ok and abs(x_min - lx) <= lh * 3:
+                    rows.append((y, raw, box))
+        rows.sort(key=lambda r: r[0])
+        seen, uniq = set(), []
+        for y, raw, box in rows:
+            if raw not in seen:
+                seen.add(raw)
+                uniq.append((y, raw, box))
+        return uniq
+
+    surname_rows = rows_near(surname_boxes, below=True) if surname_boxes else []
+    given_rows = rows_near(given_boxes, below=True) if given_boxes else []
+
+    # 越南版式：姓一行 + 名一行，按上下顺序拼成「姓 名」
+    surname_texts = {r[1] for r in surname_rows}
+    name_rows = surname_rows + [r for r in given_rows if r[1] not in surname_texts]
+    if len(name_rows) >= 2:
+        parts = [split_name_by_gap(img, r[2], r[1]) for r in name_rows]
+        parts = [p for p in parts if p and _letters(p)]
+        if len(parts) >= 2:
+            return " ".join(parts)
+
+    # 单段姓名：取最宽那一行
+    cands.sort(key=lambda c: c[2], reverse=True)
+    _, _, _, raw, box = cands[0]
     return split_name_by_gap(img, box, raw)
 
 
@@ -1011,26 +1124,32 @@ def passport_fields(lines, img=None):
                 result["birth"] = iso
                 break
     if not result.get("gender"):
-        value = below(r"SEX|SCX|KELAMIN|JANTINA|JENIS")
+        value = below(r"SEX|SCX|GIOITINH|GIOI|TINH|KELAMIN|JANTINA|JENIS")
         result["gender"] = _gender_from_text(value)
     if not result.get("gender"):
-        # 第一遍：组合值 L/M、P/F（带斜杠的 2~3 字母短行），优先级高于孤立字母；
+        # 第一遍：组合值 L/M、P/F、越南 NAM/M、NU/F（带斜杠的短行），优先级高于孤立字母；
         # 含斜杠的标签长行（号码/类型标签）跳过，避免被首位字母误判。
         for t in texts:
             letters = re.sub(r"[^A-Za-z]", "", t or "")
-            if "/" in (t or "") and len(letters) <= 3:
+            if "/" in (t or "") and len(letters) <= 5:
                 g = _gender_from_text(t)
                 if g:
                     result["gender"] = g
                     break
     if not result.get("gender"):
-        # 第二遍：仅当页面存在性别标签线索时，才采信孤立 M/F；
-        # 否则上半页说明残片里的单个 M/m 会被误判成男性别。
-        has_sex_label = any(re.search(r"SEX|SCX|KELAMIN|JANTINA|JENIS", t or "")
+        # 第二遍：标签行存在，但斜杠被 OCR 吞掉时，采信 PIF/PF、LMI/LM 这类短残片。
+        # 整行只有单个 M/F 时仍需有性别标签线索，避免把说明残片里的 M/m 误判成男性。
+        has_sex_label = any(re.search(r"SEX|SCX|GIOITINH|GIOI|TINH|KELAMIN|JANTINA|JENIS", t or "")
                             for t in texts)
+        for t in texts:
+            letters = re.sub(r"[^A-Za-z]", "", t or "")
+            if letters in ("PIF", "PF", "LMI", "LM"):
+                result["gender"] = _gender_from_text(t)
+                break
         if has_sex_label:
             for t in texts:
-                if len(re.sub(r"[^A-Za-z]", "", t or "")) == 1:
+                letters = re.sub(r"[^A-Za-z]", "", t or "")
+                if len(letters) == 1:
                     g = _gender_from_text(t)
                     if g:
                         result["gender"] = g

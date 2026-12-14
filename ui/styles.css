@@ -1,5 +1,14 @@
 * { margin: 0; padding: 0; box-sizing: border-box; }
 
+/* 悬浮球的尺寸与锚点：直径可在设置里调（48~96），其余元素全部跟着这个变量走，
+   这样改大小不会牵连气泡位置和可点击区域的计算。 */
+:root {
+  --ball-size: 64px;
+  --ball-right: 22px;
+  --ball-bottom: 24px;
+  --ball-gap: 12px;   /* 气泡与球顶之间的空隙 */
+}
+
 html, body {
   width: 100%;
   height: 100%;
@@ -18,10 +27,10 @@ body {
 /* ===== 圆形悬浮主体：球体由 emotion-ball 引擎在 #eb-render 内绘制 ===== */
 .float-button {
   position: absolute;
-  bottom: 24px;
-  right: 22px;
-  width: 64px;
-  height: 64px;
+  bottom: var(--ball-bottom);
+  right: var(--ball-right);
+  width: var(--ball-size);
+  height: var(--ball-size);
   border-radius: 50%;
   background: transparent;
   display: flex;
@@ -93,20 +102,24 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 /* ===== 输入气泡（对话冒泡，小号，在主体上方弹出） ===== */
 .bubble {
   position: absolute;
-  /* 固定在主体正上方：主体 bottom 24 + 主体高 64 + 间隔 12 */
-  bottom: 100px;
-  right: 22px;
+  /* 固定在主体正上方：球底距 + 球直径 + 间隔 */
+  bottom: calc(var(--ball-bottom) + var(--ball-size) + var(--ball-gap));
+  right: var(--ball-right);
   width: 224px;
   background: #ffffff;
   border-radius: 12px;
-  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16), 0 1px 4px rgba(0, 0, 0, 0.08);
+  /* 不画外投影（窗口区域按可见形状裁，投影会被裁成一条硬边）；
+     改用 1px 内描边保持面板轮廓，压在白底上也能看清边界 */
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.1);
   padding: 10px 12px;
   z-index: 5;
   /* 显隐过渡：元素始终在 opacity 0↔1 之间插值（.entering 入场 / .closing 退场，
      由 renderer.js 切换），从根源上避免“先整帧显示再播动画”的闪动；
      退场时长 0.2s 与 renderer.js 中 BUBBLE_HIDE_MS 保持一致 */
   opacity: 0;
-  transform: translateY(10px) scale(0.96);
+  /* 入场位移压到 6px：窗口区域是按形状裁的、面板只留了 6px 余量，
+     位移再大，动画头几帧的下沿就会被裁出一条平边 */
+  transform: translateY(6px) scale(0.96);
   transition: opacity 0.22s ease-out, transform 0.22s ease-out;
 }
 /* 气泡底部小箭头，指向下方主体中心（主体与气泡右对齐，箭头偏右） */
@@ -120,6 +133,9 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   background: #ffffff;
   transform: rotate(45deg);
   border-radius: 2px;
+  /* 箭头两条外侧边跟上主体的轮廓线（旋转 45° 后正好是右下两边） */
+  border-right: 1px solid rgba(0, 0, 0, 0.1);
+  border-bottom: 1px solid rgba(0, 0, 0, 0.1);
 }
 .bubble.hidden { display: none; }
 
@@ -297,6 +313,8 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   padding: 12px 14px 14px;
 }
 .docs-bubble .bubble-title { font-size: 12px; }
+/* 业务工具里的「文档日期格式调整」也用 docs-bubble 骨架，失败提示要能看出是红的 */
+#ddBubble .docs-done-msg.err { color: #d9534f; }
 
 .docs-files {
   max-height: 96px;
@@ -578,10 +596,11 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 /* ===== 球体进度环与百分比胶囊 ===== */
 .ball-progress {
   position: absolute;
-  bottom: 20px;
-  right: 18px;
-  width: 72px;
-  height: 72px;
+  /* 比球体四周各外扩 4px，随球径一起变 */
+  bottom: calc(var(--ball-bottom) - 4px);
+  right: calc(var(--ball-right) - 4px);
+  width: calc(var(--ball-size) + 8px);
+  height: calc(var(--ball-size) + 8px);
   pointer-events: none;
   z-index: 12;
 }
@@ -607,8 +626,8 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 .ball-pct {
   position: absolute;
   bottom: 2px;
-  right: 22px;
-  width: 64px;
+  right: var(--ball-right);
+  width: var(--ball-size);
   text-align: center;
   pointer-events: none;
   z-index: 13;
@@ -905,6 +924,26 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   margin-bottom: 6px;
 }
 
+/* ===== 文件提取气泡 ===== */
+.ex-move { margin: 0 0 8px; color: #666; }
+.ex-exts {
+  height: 26px;
+  font-size: 11px;
+  margin-bottom: 8px;
+}
+.ex-folder-row { align-items: center; }
+.ex-folder-text { flex: 1; min-width: 0; }
+.ex-folder-text .name { display: block; }
+.ex-sub {
+  display: block;
+  font-size: 10px;
+  color: #aaa;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.album-bubble .docs-done-msg.err { color: #d9534f; }
+
 /* ===== 屏幕亮度气泡 ===== */
 .disp-bubble {
   width: 344px;
@@ -959,3 +998,470 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   font-variant-numeric: tabular-nums;
 }
 .disp-presets { margin-top: 10px; }
+
+/* ===== 右键悬浮球的自定义菜单 =====
+   替代原来的 Win32 原生菜单：原生菜单字体/间距/配色全由系统决定，右键球上显得很突兀。
+   这里做成输入框右键菜单那种观感——圆角白面板、细描边、悬浮浅灰胶囊高亮、
+   1px 分割线、无系统边框，子菜单向左展开（球永远贴在屏幕右下角）。 */
+.ctx-layer {
+  position: absolute;
+  inset: 0;
+  z-index: 60;
+  /* 只有面板本身吃鼠标事件，其余区域保持穿透，点空白才能收起菜单 */
+  pointer-events: none;
+}
+.ctx-layer.hidden { display: none; }
+
+.ctx-panel {
+  position: absolute;
+  min-width: 190px;
+  padding: 6px;
+  background: #ffffff;
+  border-radius: 10px;
+  /* 同样不画投影（会被窗口区域裁出硬边），只留 1px 内描边保持“浮起来”的轮廓 */
+  box-shadow: 0 0 0 1px rgba(17, 21, 28, 0.07);
+  pointer-events: auto;
+  font-size: 12.5px;
+  color: #333333;
+  max-height: calc(100vh - 16px);
+  overflow: hidden auto;
+  /* 括号里是入场动画的起始态：略微缩小 + 透明，自鼠标那一角弹出来 */
+  opacity: 0;
+  transform: scale(0.95);
+  transition: opacity 0.12s ease-out, transform 0.12s ease-out;
+}
+.ctx-panel.entering { opacity: 1; transform: none; }
+.ctx-panel.closing {
+  opacity: 0;
+  transform: scale(0.97);
+  transition-duration: 0.1s;
+}
+.ctx-panel.hidden { display: none; }
+.ctx-sub { min-width: 172px; }
+
+/* 单行条目：图标 + 文案 + 右侧（勾选标记 / 子菜单箭头） */
+.ctx-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+  color: #3a3a3a;
+  cursor: default;
+  transition: background 0.1s ease, color 0.1s ease;
+}
+.ctx-item + .ctx-item { margin-top: 1px; }
+.ctx-item:hover,
+.ctx-item.active { background: #f1f2f4; color: #111111; }
+
+.ctx-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #8a8f98;
+  transition: color 0.1s ease;
+}
+.ctx-icon svg { width: 15px; height: 15px; display: block; }
+.ctx-item:hover .ctx-icon { color: #4a4f57; }
+
+.ctx-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 勾选标记：默认占位保持文字左对齐，选中才显示 */
+.ctx-check {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #2f3237;
+  opacity: 0;
+}
+.ctx-item.checked .ctx-check { opacity: 1; }
+.ctx-item.checked .ctx-icon { color: #2f3237; }
+
+.ctx-arrow {
+  flex: none;
+  width: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #b6bac1;
+}
+.ctx-arrow svg { width: 10px; height: 10px; display: block; }
+/* 子菜单向右翻（左边放不下时才出现）时箭头指向右边 */
+.ctx-sub-right .ctx-arrow svg { transform: rotate(180deg); }
+
+.ctx-sep {
+  height: 1px;
+  margin: 5px 8px;
+  background: #eceef1;
+}
+
+/* 退出这种破坏性条目：红色文字，悬浮时浅红底 */
+.ctx-item.danger { color: #d9534f; }
+.ctx-item.danger .ctx-icon { color: #d9534f; }
+.ctx-item.danger:hover {
+  background: #fdf0ef;
+  color: #c9302c;
+}
+.ctx-item.danger:hover .ctx-icon { color: #c9302c; }
+
+/* 菜单打开期间鼠标不要变成拖拽抓手（沿用 body.menu-open 的既有规则） */
+body.menu-open .ctx-item { cursor: default; }
+
+/* ===== 翻译气泡：文本 / 文档 → 目标语种 → 结果 ===== */
+.tr-bubble {
+  width: 360px;
+  padding: 12px 14px 14px;
+}
+.tr-bubble .bubble-title { font-size: 12px; }
+
+.tr-to-label {
+  margin: 6px 0 4px;
+  font-size: 10px;
+  color: #9a9a9a;
+}
+
+.tr-langs {
+  margin: 0 0 10px;
+}
+
+/* 文本 / 文档 滑块开关：白底滑块用 transform 平移，切模式只换下面的内容 */
+.tr-seg {
+  position: relative;
+  display: flex;
+  margin: 0 0 10px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f2f4;
+}
+.tr-seg-thumb {
+  position: absolute;
+  top: 3px;
+  left: 3px;
+  width: calc(50% - 3px);
+  height: calc(100% - 6px);
+  border-radius: 7px;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+  pointer-events: none;
+  transition: transform 0.18s cubic-bezier(0.4, 0, 0.2, 1);
+}
+.tr-seg[data-mode="doc"] .tr-seg-thumb { transform: translateX(100%); }
+.tr-seg-btn {
+  position: relative;
+  z-index: 1;
+  flex: 1;
+  border: 0;
+  padding: 5px 0;
+  background: transparent;
+  font-size: 12px;
+  font-family: inherit;
+  color: #8a8f98;
+  cursor: pointer;
+  transition: color 0.15s;
+}
+.tr-seg-btn:hover { color: #4a4f57; }
+.tr-seg-btn.active { color: #222222; font-weight: 600; }
+
+.tr-input {
+  width: 100%;
+  height: 96px;
+  resize: none;
+  box-sizing: border-box;
+  border: 1px solid #e3e3e3;
+  border-radius: 8px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #333;
+  background: #fafafa;
+  outline: none;
+  font-family: inherit;
+}
+.tr-input:focus { border-color: #8a8a8a; background: #fff; }
+
+.tr-doc-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px dashed #dcdcdc;
+  border-radius: 8px;
+  background: #fafafa;
+}
+.tr-doc-name {
+  flex: 1;
+  min-width: 0;
+  font-size: 11px;
+  color: #666;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tr-result {
+  margin-top: 8px;
+  border-top: 1px solid #f0f0f0;
+  padding-top: 8px;
+}
+.tr-result-text {
+  max-height: 200px;
+  overflow-y: auto;
+  font-size: 12px;
+  line-height: 1.6;
+  color: #333;
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+.tr-result-text::-webkit-scrollbar { width: 4px; }
+.tr-result-text::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
+
+/* ===== 今日待办气泡：月历选日 + 当日清单（球边完成，不开窗） ===== */
+.todo-bubble { width: 360px; }
+.todo-bubble .bubble-title { font-size: 12px; }
+.todo-head-right {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
+/* 悬浮开关：小球轨道，勾上变蓝 */
+.todo-switch {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  user-select: none;
+}
+.todo-switch input { display: none; }
+.todo-switch-track {
+  position: relative;
+  width: 26px;
+  height: 15px;
+  flex: none;
+  border-radius: 999px;
+  background: #d8d8d8;
+  transition: background 0.15s;
+}
+.todo-switch-dot {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+  transition: transform 0.15s;
+}
+.todo-switch input:checked + .todo-switch-track { background: #4c8bf5; }
+.todo-switch input:checked + .todo-switch-track .todo-switch-dot { transform: translateX(11px); }
+.todo-switch-text { font-size: 10px; color: #888; white-space: nowrap; }
+
+/* 月份头：‹ 2026年12月 › */
+.todo-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 4px;
+}
+.todo-nav {
+  width: 20px;
+  height: 20px;
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #999;
+  font-size: 14px;
+  line-height: 1;
+  border-radius: 50%;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.todo-nav:hover { background: #f0f0f0; color: #333; }
+.todo-month {
+  border: none;
+  background: transparent;
+  padding: 2px 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #444;
+  cursor: pointer;
+}
+.todo-month:hover { background: #f0f0f0; }
+
+/* 日历网格：7 列，格子 28 高 */
+.todo-week {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+}
+.todo-week span {
+  text-align: center;
+  font-size: 10px;
+  color: #b0b0b0;
+  line-height: 16px;
+}
+.todo-grid {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 2px;
+  margin-bottom: 2px;
+}
+.todo-cell {
+  position: relative;
+  height: 28px;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: #444;
+  font-size: 11px;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.todo-cell:hover { background: #f2f2f2; }
+.todo-cell.blank { cursor: default; background: transparent; }
+.todo-cell.today { color: #4c8bf5; font-weight: 700; }
+.todo-cell.sel { background: #4c8bf5; color: #fff; font-weight: 700; }
+.todo-cell.sel:hover { background: #4c8bf5; }
+/* 有 todo 的小圆点；过去的日子点成浅灰，表示已完成的历史记录 */
+.todo-cell .dot {
+  position: absolute;
+  bottom: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 3px;
+  height: 3px;
+  border-radius: 50%;
+  background: #4c8bf5;
+}
+.todo-cell.sel .dot { background: #fff; }
+
+.todo-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 10px 0 7px;
+}
+.todo-day-label { font-size: 11px; font-weight: 600; color: #444; }
+.todo-stat { font-size: 10px; color: #a8a8a8; }
+
+/* 当日清单：一行 35px 左右，超过 4 条内部滚动，不把气泡撑高 */
+.todo-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 178px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.todo-list::-webkit-scrollbar { width: 5px; }
+.todo-list::-webkit-scrollbar-thumb { background: #dcdcdc; border-radius: 3px; }
+.todo-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 8px 10px;
+  border-radius: 9px;
+  background: #f7f8fa;
+}
+.todo-item:hover { background: #f1f3f7; }
+.todo-check {
+  width: 17px;
+  height: 17px;
+  flex: none;
+  border: 1.5px solid #c9c9c9;
+  border-radius: 50%;
+  background: #fff;
+  color: transparent;
+  font-size: 10px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: border-color 0.12s, background 0.12s;
+}
+.todo-check:hover { border-color: #4c8bf5; }
+.todo-text {
+  flex: 1;
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #333;
+  word-break: break-word;
+  user-select: text;
+}
+/* 删除键默认藏起来，鼠标移到这一行才出现，清单看着干净 */
+.todo-del {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: #c2c2c2;
+  font-size: 15px;
+  line-height: 1;
+  padding: 0;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  opacity: 0;
+  transition: opacity 0.12s, color 0.12s, background 0.12s;
+}
+.todo-item:hover .todo-del { opacity: 1; }
+.todo-del:hover { color: #d9534f; background: #fdeaea; }
+/* 已完成：实心勾 + 灰字 + 删除线 */
+.todo-item.done { background: #f2f4f7; }
+.todo-item.done .todo-check {
+  background: #4c8bf5;
+  border-color: #4c8bf5;
+  color: #fff;
+}
+.todo-item.done .todo-text { color: #b0b0b0; text-decoration: line-through; }
+.todo-empty {
+  font-size: 11px;
+  color: #b8b8b8;
+  text-align: center;
+  padding: 12px 0;
+}
+.todo-add-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 9px;
+}
+/* .todo-add-row 自带 display:flex，把基类的 .hidden 顶掉了，这里补一条提权 */
+.todo-add-row.hidden { display: none; }
+.todo-add-btn { flex: none; padding: 5px 12px; }
+.todo-check:disabled { cursor: default; }
+/* 历史日期：只读，添加行收起，换成一句说明 */
+.todo-readonly {
+  margin-top: 7px;
+  font-size: 10px;
+  color: #a08a6a;
+  line-height: 1.5;
+}

@@ -1,12 +1,13 @@
 {
   "name": "desktop-pet-tool",
-  "version": "1.0.0",
+  "version": "1.0.3",
   "private": true,
   "description": "desktop-pet-tool",
   "scripts": {
     "dev": "tauri dev",
-    "build": "tauri build",
-    "build:win": "tauri build --bundles nsis"
+    "build": "node tools/build-win.mjs",
+    "build:win": "node tools/build-win.mjs --bundles nsis",
+    "push": "node tools/release.mjs"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2.12.3"
