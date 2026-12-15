@@ -9,7 +9,7 @@
   ├─ 每天 10:00 定时检查；距上次检查超过 24h 的，启动 90 秒后补查一次
   ├─ 或右键悬浮球 -> 检查更新（手动）
   ├─ GET latest.json（COS 静态清单）
-  ├─ 版本比当前新 -> 弹确认框（写明版本、更新说明、会重启程序）
+  ├─ 版本比当前新 -> 弹确认框（列出「本机版本之后」每个版本的说明、会重启程序）
   └─ 用户点「立即更新」-> 下载（气泡显示百分比）-> 被动模式安装 -> 自动重启
 ```
 
@@ -26,21 +26,51 @@ desktop-pet-tool/update/1.0.2/dpt_1.0.2_x64-setup.exe.sig    # 签名
 desktop-pet-tool/update/latest/dpt-setup-latest.exe          # 固定名的兜底手动下载
 ```
 
-`latest.json` 的内容由 `tools/release.ps1` 生成，形如：
+`latest.json` 的内容由 `tools/release.mjs` 生成，形如：
 
 ```json
 {
-  "version": "1.0.2",
-  "notes": "修复便签快捷键冲突",
-  "pub_date": "2026-12-11T08:00:00Z",
+  "version": "1.0.8",
+  "notes": "优化 C",
+  "pub_date": "2026-12-14T08:00:00Z",
+  "notes_history": [
+    { "version": "1.0.6", "notes": "修复 A", "date": "2026-12-10T08:00:00Z" },
+    { "version": "1.0.7", "notes": "新增 B", "date": "2026-12-12T08:00:00Z" },
+    { "version": "1.0.8", "notes": "优化 C", "date": "2026-12-14T08:00:00Z" }
+  ],
   "platforms": {
     "windows-x86_64": {
       "signature": "<.sig 文件的完整内容，不是路径>",
-      "url": "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/update/1.0.2/dpt_1.0.2_x64-setup.exe"
+      "url": "https://prina-1413661498.cos.ap-shanghai.myqcloud.com/desktop-pet-tool/update/1.0.8/dpt_1.0.8_x64-setup.exe"
     }
   }
 }
 ```
+
+`notes` 只放本版说明（老客户端只认这个字段）。`notes_history` 是从
+`deploy/updater/notes-history.json` 累积出来的全部版本记录，客户端只用其中
+「本机版本之后」的那一段。
+
+## 二点五、更新说明怎么累积、怎么显示
+
+记忆文件：`deploy/updater/notes-history.json`（进仓库），每条是
+`{ version, notes, date }`，按版本升序。`yarn push` 每次把本次说明追加进去，
+再整份写进 `latest.json`；构建或上传失败会随版本号一起回滚，不会留下没发出去的条目。
+
+客户端（`src-tauri/src/update.rs`）只显示 `本机版本 < version ≤ 目标版本` 的条目，
+最新的排最上面：
+
+| 本机 | 线上 | 确认框里看到的说明 |
+| --- | --- | --- |
+| 1.0.5 | 1.0.8 | 1.0.6 / 1.0.7 / 1.0.8 |
+| 1.0.7 | 1.0.8 | 1.0.8 |
+| 1.0.8 | 1.0.8 | 不弹框（已是最新） |
+
+已经装过的版本不会再出现，装完再查就一条都不剩。两个上限：清单里最多带 60 条历史
+（`HISTORY_MAX`），确认框里最多列 8 条，超出时末尾加一句「另有 N 个更早的版本」
+（`MAX_NOTE_VERSIONS`）。
+
+老的 `latest.json`（没有 `notes_history`）照样能用：客户端退回显示 `notes` 单条说明。
 
 ## 三、发版（一条命令）
 
@@ -52,7 +82,7 @@ yarn push
 
 1. 自动把版本号 +1（当前 `1.0.1` → `1.0.2`，三处配置一起改）；
 2. 提示「请输入本次更新说明」（回车可跳过，默认写“常规更新”）；
-3. 带签名构建 NSIS 安装包；
+3. 带签名构建 NSIS 安装包，并把本次说明追加到 `deploy/updater/notes-history.json`；
 4. 上传到 COS（顺序：`.sig` → 安装包 → 手动下载副本 → `latest.json`，清单最后传，
    避免用户拿到指向不存在文件的清单）；
 5. 回读远端 `latest.json`，确认版本号已经生效。
@@ -100,4 +130,6 @@ npm run tauri signer generate -- -w "$env:USERPROFILE\.tauri\dpt-updater.key" --
 | 提示有新版本但下载失败 | COS 对象路径与清单里的 `url` 不一致，或对象不是公开读 |
 | 点了更新、重启后还是旧版本 | 安装被拦（杀软 / 用户取消）。启动 8 秒后会提示「上次更新未完成」并给出手动下载地址 |
 | 改了清单但用户端没反应 | `latest.json` 被缓存了，确认 Cache-Control 是 `max-age=60` 且已刷新 CDN |
+| 确认框里只有本版一条说明 | 清单里没有 `notes_history`（那次是旧脚本发的），下一次发版起就会带上区间说明 |
+| 想补改历史上某一版的说明 | 直接改 `deploy/updater/notes-history.json` 里那一版，下次 `yarn push` 会带上去 |
 | 想回滚 | updater 只升不降：把旧代码版本号调高（如 1.0.3）重新发一版 |

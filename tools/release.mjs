@@ -14,7 +14,7 @@
 // 前置：签名私钥 ~/.tauri/dpt-updater.key（丢了就再也发不出更新，务必离线备份）
 
 import { createHash, createHmac } from 'node:crypto';
-import { createReadStream, existsSync, readFileSync, statSync, writeFileSync, mkdirSync, copyFileSync } from 'node:fs';
+import { createReadStream, existsSync, readFileSync, statSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
 import { request } from 'node:https';
 import { spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
@@ -36,6 +36,11 @@ const PKG = 'package.json';
 const CARGO = 'src-tauri/Cargo.toml';
 const NSIS_DIR = 'src-tauri/target/release/bundle/nsis';
 const DIST = 'dist/update';
+// 版本说明的累积记录：每次发版往这里追加一条，再整份塞进 latest.json
+const HISTORY = 'deploy/updater/notes-history.json';
+// 清单里最多带这么多条。客户端只会用到「比本机版本新」的那几条，
+// 留 60 条足够覆盖落后几十个版本的用户，清单体积也还在几 KB 以内。
+const HISTORY_MAX = 60;
 
 const tty = process.stdout.isTTY;
 const c = (code, s) => (tty ? `\x1b[${code}m${s}\x1b[0m` : s);
@@ -85,11 +90,50 @@ if (notes === undefined) {
 if (!notes) notes = '常规更新';
 console.log(`更新说明：${notes}`);
 
+// ---------- 2.5 版本说明历史 ----------
+// 客户端只展示「比本机版本新」的条目：1.0.5 升 1.0.8 只看到 1.0.6 / 1.0.7 / 1.0.8，
+// 装完再查一条都不剩。历史存在仓库里，每次发版追加，随 latest.json 一起下发。
+const pubDate = new Date().toISOString().replace(/\.\d{3}Z$/, 'Z');
+
+const cmpVersion = (a, b) => {
+    const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
+    const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+    for (let i = 0; i < 3; i += 1) {
+        const d = (pa[i] || 0) - (pb[i] || 0);
+        if (d !== 0) return d;
+    }
+    return 0;
+};
+
+function loadHistory() {
+    if (!existsSync(HISTORY)) return [];
+    try {
+        const arr = JSON.parse(readFileSync(HISTORY, 'utf8'));
+        if (!Array.isArray(arr)) throw new Error('顶层不是数组');
+        return arr.filter((e) => e && typeof e.version === 'string');
+    } catch (e) {
+        warn(`历史说明读不出来，本次按空历史处理：${e.message}`);
+        return [];
+    }
+}
+
+// 重发同一版本、或用 --version 回填旧号重发时，同版本旧条目让位给这次的新说明
+const history = loadHistory()
+    .filter((e) => cmpVersion(e.version, version) < 0)
+    .concat([{ version, notes, date: pubDate }])
+    .sort((a, b) => cmpVersion(a.version, b.version))
+    .slice(-HISTORY_MAX);
+
+info(`历史说明 ${history.length} 条：${history.map((e) => `v${e.version}`).join(' · ')}`);
+
 if (flag('dry-run')) {
     console.log('');
     info(`[dry-run] 将发布 ${version}，说明：${notes}`);
     console.log(`[dry-run] 安装包：dpt_${version}_x64-setup.exe`);
     console.log(`[dry-run] 清单地址：${COS_BASE}/latest.json`);
+    console.log(`[dry-run] 清单会带上以上 ${history.length} 条历史；举例：`);
+    console.log(`[dry-run]   本机 1.0.5 的用户会看到 ${history.filter((e) => cmpVersion(e.version, '1.0.5') > 0).map((e) => `v${e.version}`).join('、') || '（无）'}`);
+    console.log(`[dry-run]   本机 ${version} 的用户会看到（无，已是最新）`);
     rl?.close();
     process.exit(0);
 }
@@ -105,6 +149,7 @@ info(`[1/4] 写入版本号 ${version}`);
 const LOCK = 'src-tauri/Cargo.lock';
 const snapshots = new Map(); // 文件 -> 写入前的原文
 let released = false;        // 已经有东西真正发出去：此后的版本号必须保留
+let historyBefore;           // 历史说明文件写入前的内容（null = 原本不存在，undefined = 还没写）
 
 function rollbackVersion(reason) {
     let touched = false;
@@ -115,6 +160,18 @@ function rollbackVersion(reason) {
             console.log(`      已还原 ${file}`);
             touched = true;
         } catch { /* 还原失败不阻断退出 */ }
+    }
+    // 历史说明同样要还原：否则会留下一条没真正发出去的版本
+    if (historyBefore !== undefined) {
+        try {
+            if (historyBefore === null) {
+                if (existsSync(HISTORY)) rmSync(HISTORY, { force: true });
+            } else {
+                writeFileSync(HISTORY, historyBefore, 'utf8');
+            }
+            console.log(`      已还原 ${HISTORY}`);
+            touched = true;
+        } catch { /* 忽略 */ }
     }
     // Cargo.lock 的那条版本是 cargo 在构建时跟着同步的，单独改回去
     try {
@@ -190,7 +247,9 @@ const signature = readFileSync(sigPath, 'utf8').trim();
 const manifest = {
     version,
     notes,
-    pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, 'Z'),
+    pub_date: pubDate,
+    // 客户端据此列出「本机版本之后」的每一条说明，老的字段 notes 仍只放本版
+    notes_history: history,
     platforms: {
         'windows-x86_64': {
             signature,
@@ -198,6 +257,13 @@ const manifest = {
         },
     },
 };
+
+// 历史文件是下次发版接着往下写的来源，和清单一起落盘（上传失败会随版本号一起回滚）
+historyBefore = existsSync(HISTORY) ? readFileSync(HISTORY, 'utf8') : null;
+mkdirSync(dirname(HISTORY), { recursive: true });
+writeFileSync(HISTORY, `${JSON.stringify(history, null, 2)}\n`, 'utf8');
+console.log(`      ${HISTORY}`);
+
 const manifestPath = join(DIST, 'latest.json');
 writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 'utf8');
 

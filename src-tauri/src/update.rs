@@ -27,6 +27,9 @@ const STARTUP_DELAY_SECS: u64 = 90;
 /// 有文档任务在跑时的重试次数与间隔（12 次 × 5 分钟 = 最多等 1 小时）
 const BUSY_RETRIES: u32 = 12;
 const BUSY_RETRY_SECS: u64 = 300;
+/// 确认框里最多列几个版本的说明。落后太多时对话框会长到看不清，
+/// 留 8 条 + 一句「另有 N 个更早版本」就够了。
+const MAX_NOTE_VERSIONS: usize = 8;
 
 /// 手动下载入口：发版脚本会把同一份安装包另存到这个固定对象名，
 /// 用户在自动更新失败（被杀软拦、安装被取消）时可以直接下载。
@@ -116,8 +119,94 @@ fn set_pending_install(app: &AppHandle, version: &str) {
 }
 
 // ============== 确认框 ==============
-fn confirm_body(version: &str, notes: Option<&str>) -> String {
-    let notes = notes.map(str::trim).filter(|s| !s.is_empty());
+/// 版本号比较用的键。发版脚本只允许 `1.0.2` 这种三段式；
+/// 真出现 `1.0.2-beta` 之类，也只取每段开头的数字，取不出来就当无法比较。
+fn version_key(v: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = v.trim().trim_start_matches(['v', 'V']).split('.');
+    let mut out = [0u64; 3];
+    for slot in out.iter_mut() {
+        let part = parts.next()?;
+        let digits: String = part.chars().take_while(|c| c.is_ascii_digit()).collect();
+        if digits.is_empty() {
+            return None;
+        }
+        *slot = digits.parse().ok()?;
+    }
+    Some((out[0], out[1], out[2]))
+}
+
+/// 从清单的 `notes_history` 里挑出「本机版本之后、目标版本以内」的说明，拼成确认框的一段。
+///
+/// 已经装过的版本一律不出现：1.0.5 升到 1.0.8 只有 1.0.6 / 1.0.7 / 1.0.8 三条；
+/// 装完再查，区间为空，这条说明也就彻底消失了。
+///
+/// 清单里没有这个字段（老的 latest.json）时返回 None，调用方退回单条 `notes`。
+fn history_notes(raw: &serde_json::Value, current: &str, target: &str) -> Option<String> {
+    let cur = version_key(current)?;
+    let tgt = version_key(target)?;
+
+    let mut picked: Vec<((u64, u64, u64), String, String)> = raw
+        .get("notes_history")?
+        .as_array()?
+        .iter()
+        .filter_map(|item| {
+            let v = item.get("version")?.as_str()?.to_string();
+            let key = version_key(&v)?;
+            // 比本机新的（已装过的不再列），且不比要装的那版更新
+            if key <= cur || key > tgt {
+                return None;
+            }
+            let notes = item
+                .get("notes")
+                .and_then(|n| n.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            Some((key, v, notes))
+        })
+        .collect();
+
+    if picked.is_empty() {
+        return None;
+    }
+    picked.sort_by_key(|(key, _, _)| *key);
+    picked.reverse(); // 最新的排最上面
+
+    let total = picked.len();
+    picked.truncate(MAX_NOTE_VERSIONS);
+
+    let mut lines = vec![i18n::t("本次更新内容：", "What's new:").to_string()];
+    for (_, v, notes) in &picked {
+        let body = if notes.is_empty() {
+            i18n::t("常规更新", "regular update").to_string()
+        } else {
+            notes.clone()
+        };
+        // 说明可能自己带换行，续行缩进让版本号对得齐
+        for (i, line) in body.lines().enumerate() {
+            if i == 0 {
+                lines.push(format!("• {v} — {line}"));
+            } else {
+                lines.push(format!("   {line}"));
+            }
+        }
+    }
+    if total > picked.len() {
+        let rest = total - picked.len();
+        lines.push(i18n::t(
+            &format!("…另有 {rest} 个更早的版本"),
+            &format!("…and {rest} older versions"),
+        ));
+    }
+    Some(lines.join("\n"))
+}
+
+fn confirm_body(version: &str, notes: Option<&str>, history: Option<&str>) -> String {
+    // 能拆出「本机 → 目标」的完整区间就用历史，否则退回本版单条说明
+    let notes = history
+        .or(notes)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     if i18n::is_en() {
         let mut s = format!("A new version {version} is available.");
         if let Some(n) = notes {
@@ -223,10 +312,14 @@ async fn run_check(app: AppHandle, manual: bool) -> Result<(), String> {
     };
 
     let version = update.version.clone();
+    let history = history_notes(&update.raw_json, &current, &version);
     if !manual {
         wait_docs_idle(&app);
     }
-    if !ask_confirm(&app, &confirm_body(&version, update.body.as_deref())) {
+    if !ask_confirm(
+        &app,
+        &confirm_body(&version, update.body.as_deref(), history.as_deref()),
+    ) {
         return Ok(());
     }
 
@@ -388,4 +481,49 @@ pub fn start_scheduler(app: AppHandle) {
             std::thread::sleep(Duration::from_secs(5));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_keys_compare_in_order() {
+        assert!(version_key("1.0.6").unwrap() < version_key("1.0.7").unwrap());
+        assert!(version_key("1.10.0").unwrap() > version_key("1.9.9").unwrap());
+        assert_eq!(version_key("v1.0.6"), Some((1, 0, 6)));
+        assert_eq!(version_key("1.0"), None);
+    }
+
+    #[test]
+    fn only_versions_newer_than_local_are_listed() {
+        let raw = serde_json::json!({
+            "version": "1.0.8",
+            "notes": "优化 C",
+            "notes_history": [
+                { "version": "1.0.5", "notes": "更早的说明" },
+                { "version": "1.0.6", "notes": "修复 A" },
+                { "version": "1.0.7", "notes": "新增 B" },
+                { "version": "1.0.8", "notes": "优化 C" }
+            ]
+        });
+
+        // 1.0.5 升 1.0.8：只列 1.0.6 / 1.0.7 / 1.0.8
+        let text = history_notes(&raw, "1.0.5", "1.0.8").unwrap();
+        assert!(text.contains("1.0.6") && text.contains("1.0.7") && text.contains("1.0.8"));
+        assert!(!text.contains("更早的说明"));
+        // 最新的排最上面
+        assert!(text.find("1.0.8").unwrap() < text.find("1.0.6").unwrap());
+
+        // 装完之后（本机已经是 1.0.8）一条都不再显示
+        assert!(history_notes(&raw, "1.0.8", "1.0.8").is_none());
+        // 落后到 1.0.5 之前时，区间仍从 1.0.6 起算
+        assert!(history_notes(&raw, "1.0.4", "1.0.8").unwrap().contains("1.0.6"));
+    }
+
+    #[test]
+    fn old_manifest_without_history_falls_back_to_single_note() {
+        let raw = serde_json::json!({ "version": "1.0.7", "notes": "只有一条" });
+        assert!(history_notes(&raw, "1.0.6", "1.0.7").is_none());
+    }
 }
