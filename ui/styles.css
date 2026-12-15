@@ -325,6 +325,14 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 .docs-bubble .bubble-title { font-size: 12px; }
 /* 业务工具里的「文档日期格式调整」也用 docs-bubble 骨架，失败提示要能看出是红的 */
 #ddBubble .docs-done-msg.err { color: #d9534f; }
+/* 寸照压缩转换：同一套骨架，分组之间用小标签分开 */
+#ipBubble .docs-done-msg.err { color: #d9534f; }
+.ip-label {
+  font-size: 10px;
+  color: #999;
+  margin-top: 10px;
+  line-height: 1.2;
+}
 
 .docs-files {
   max-height: 96px;

@@ -1,6 +1,6 @@
 [package]
 name = "desktop-pet-tool"
-version = "1.0.5"
+version = "1.0.6"
 description = "desktop-pet-tool"
 edition = "2021"
 rust-version = "1.77"

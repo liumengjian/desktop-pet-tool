@@ -43,6 +43,7 @@ const MAIN_H: f64 = 620.0;
 
 mod album;
 mod idcard;
+mod idphoto;
 mod license;
 mod note;
 mod cleanup;
@@ -283,6 +284,7 @@ struct MenuHandles {
     watermark: MenuItem<tauri::Wry>,
     album: MenuItem<tauri::Wry>,
     idcard: MenuItem<tauri::Wry>,
+    idphoto: MenuItem<tauri::Wry>,
     extract: MenuItem<tauri::Wry>,
     rail: MenuItem<tauri::Wry>,
     room: MenuItem<tauri::Wry>,
@@ -318,6 +320,9 @@ impl MenuHandles {
         let _ = self.watermark.set_text(i18n::t("水印去除", "Remove watermark"));
         let _ = self.album.set_text(i18n::t("图片排版", "Image Layout"));
         let _ = self.idcard.set_text(i18n::t("证件信息提取", "Extract card info"));
+        let _ = self
+            .idphoto
+            .set_text(i18n::t("寸照压缩转换", "Photos: compress & convert"));
         let _ = self
             .extract
             .set_text(i18n::t("文件提取", "Extract files"));
@@ -359,7 +364,7 @@ impl MenuHandles {
     fn set_licensed(&self, on: bool) {
         for item in [
             &self.paste, &self.docs, &self.translate, &self.filefind, &self.watermark, &self.note, &self.todo, &self.face, &self.album,
-            &self.idcard, &self.extract, &self.rail, &self.datefix, &self.junk, &self.large, &self.cdrive, &self.startup,
+            &self.idcard, &self.idphoto, &self.extract, &self.rail, &self.datefix, &self.junk, &self.large, &self.cdrive, &self.startup,
             &self.display, &self.open, &self.clean, &self.settings,
         ] {
             let _ = item.set_enabled(on);
@@ -1396,6 +1401,14 @@ fn open_idcard(app: &AppHandle) {
     }
 }
 
+/// 让悬浮球把「寸照压缩转换」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_idphoto(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("idphoto-open", ());
+    }
+}
+
 /// 让悬浮球把「文件提取」气泡弹出来（菜单 / 左键复用同一个入口）。
 fn open_extract(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -1467,6 +1480,7 @@ const TOOL_MENU_IDS: &[&str] = &[
     "watermark",
     "album",
     "idcard",
+    "idphoto",
     "extract",
     "rail",
     "room",
@@ -1521,6 +1535,10 @@ fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
         }
         "idcard" => {
             open_idcard(app);
+            true
+        }
+        "idphoto" => {
+            open_idphoto(app);
             true
         }
         "extract" => {
@@ -1646,6 +1664,11 @@ fn build_menu(
         i18n::t("证件信息提取", "Extract card info"),
     )
     .build(app)?;
+    let idphoto = MenuItemBuilder::with_id(
+        "idphoto",
+        i18n::t("寸照压缩转换", "Photos: compress & convert"),
+    )
+    .build(app)?;
     let extract = MenuItemBuilder::with_id(
         "extract",
         i18n::t("文件提取", "Extract files"),
@@ -1670,7 +1693,7 @@ fn build_menu(
         app,
         i18n::t("业务工具", "Business tools"),
         true,
-        &[&face, &album, &idcard, &extract, &rail, &room, &datefix],
+        &[&face, &album, &idcard, &idphoto, &extract, &rail, &room, &datefix],
     )?;
     // 主菜单四：今日待办（排在业务工具后面，点一下直接开日历窗口）
     let todo = MenuItemBuilder::with_id("todo", i18n::t("今日待办", "Today's todos")).build(app)?;
@@ -1740,6 +1763,7 @@ fn build_menu(
         watermark,
         album,
         idcard,
+        idphoto,
         extract,
         rail,
         room,
@@ -1874,6 +1898,11 @@ fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
             menu_item("album", i18n::t("图片排版", "Image Layout"), "album"),
             menu_item("extract", i18n::t("文件提取", "Extract files"), "extract"),
             menu_item("idcard", i18n::t("证件信息提取", "Extract card info"), "idcard"),
+            menu_item(
+                "idphoto",
+                i18n::t("寸照压缩转换", "Photos: compress & convert"),
+                "idphoto",
+            ),
             menu_item(
                 "rail",
                 i18n::t("铁路订车单信息提取", "Extract railway tickets"),
@@ -2382,6 +2411,7 @@ pub fn run() {
         .manage(railway::RailState::default())
         .manage(roomlist::RoomListState::default())
         .manage(docdate::DocDateState::default())
+        .manage(idphoto::IdPhotoState::default())
         .manage(note::NoteState::default())
         .manage(cleanup::CleanupState::default())
         .manage(filesearch::SearchState::default())
@@ -2626,6 +2656,11 @@ pub fn run() {
             docdate::docdate_start,
             docdate::docdate_cancel,
             docdate::docdate_open_outdir,
+            idphoto::idphoto_pick,
+            idphoto::idphoto_inspect,
+            idphoto::idphoto_start,
+            idphoto::idphoto_cancel,
+            idphoto::idphoto_open_outdir,
             todo::todo_list,
             todo::todo_add,
             todo::todo_update,

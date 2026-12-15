@@ -129,6 +129,54 @@
     </div>
   </div>
 
+  <!-- 寸照压缩转换气泡（业务工具）：选照片 → 选目标格式 → 选体积上限 → 压到上限以内 -->
+  <div id="ipBubble" class="bubble docs-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <button id="ipBack" class="bubble-back hidden" data-i18n-title="docs.back" title="返回">‹</button>
+        <span class="bubble-title" data-i18n="ip.title">寸照压缩转换</span>
+      </div>
+      <button id="ipClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+    </div>
+    <div id="ipBody">
+      <div id="ipList" class="docs-files"></div>
+
+      <div class="ip-label" data-i18n="ip.formatLabel">转换格式</div>
+      <div id="ipFormats" class="chip-row"></div>
+
+      <div class="ip-label" data-i18n="ip.sizeLabel">最大体积</div>
+      <div id="ipSizes" class="chip-row"></div>
+
+      <div id="ipHint" class="docs-hint"></div>
+
+      <div id="ipActions" class="docs-actions">
+        <button id="ipPick" class="link-btn" data-i18n="ip.pick">选择照片</button>
+        <button id="ipStart" class="primary-btn" data-i18n="ip.start" disabled>开始压缩</button>
+      </div>
+
+      <div id="ipRun" class="hidden">
+        <div id="ipRunName" class="docs-run-name"></div>
+        <div class="progress-bar"><div id="ipRunFill" class="progress-fill"></div></div>
+        <div class="docs-run-row">
+          <span id="ipRunLabel"></span>
+          <span id="ipRunPct">0%</span>
+        </div>
+        <div class="docs-actions">
+          <button id="ipCancel" class="link-btn" data-i18n="common.cancel">取消</button>
+        </div>
+      </div>
+
+      <div id="ipDone" class="hidden">
+        <div id="ipDoneMsg" class="docs-done-msg"></div>
+        <div id="ipResults" class="docs-results"></div>
+        <div class="docs-actions">
+          <button id="ipOpenDir" class="secondary-btn" data-i18n="docs.openDir">打开临时文件夹</button>
+          <button id="ipAgain" class="primary-btn" data-i18n="docs.again">完成</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
   <!-- 文件查找气泡：名称模糊匹配 → 来源文件夹（留空 = 只查本机） → 打开或定位 -->
   <div id="fsBubble" class="bubble fs-bubble hidden">
     <div class="bubble-header">

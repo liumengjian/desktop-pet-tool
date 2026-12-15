@@ -83,6 +83,10 @@ NMS_THRESH = 0.4
 MIN_FACE_PX = 24
 # 短边低于该值视为低分辨率：裁脸放大重检，并在结果里标注「原图人脸偏小」
 LOW_RES_FACE_PX = 112
+# 一张图最多保留几张候选脸（证件页通常 1 主图 + 1 防伪副像）
+MAX_CANDIDATES = 3
+# 同一张图上两张脸的相似度达到该值即视为同一人（证件防伪副像 / 同一张脸检出两次）
+DUP_SIM = 0.30
 
 
 def _session(path):
@@ -342,7 +346,13 @@ def _refine_face(img, det, box):
 
 
 def analyze(path, det, rec):
-    """返回 dict：ok / reason / emb / face_px / lowq。"""
+    """返回 dict：ok / reason / embs（该图候选脸特征）/ multi（图上不止一个人）。
+
+    证件页常见「主照片 + 防伪副像（同一个人，激光蚀刻的浅色小像）」，按老逻辑会被
+    当成多人合影直接放弃。这里改成：一张图最多留 3 张候选脸，候选全部参与配对，
+    由「和对面哪张最像」来定分数；另做一次同人聚类，剩下多个不同的人才标 multi，
+    供上层标成「待人工复核」。
+    """
     img = read_image(path)
     if img is None:
         return {"ok": False, "reason": "unreadable"}
@@ -355,51 +365,76 @@ def analyze(path, det, rec):
         return {"ok": False, "reason": "no_face", "enhanced": enhanced}
 
     faces.sort(key=lambda f: (f[1][2] - f[1][0]) * (f[1][3] - f[1][1]), reverse=True)
-    score, box, kps = faces[0]
-    short_side = float(min(box[2] - box[0], box[3] - box[1]))
-
-    # 多人合影：第二张脸面积占比过大时，不自动判主体
-    if len(faces) > 1:
-        area0 = (box[2] - box[0]) * (box[3] - box[1])
-        area1 = (faces[1][1][2] - faces[1][1][0]) * (faces[1][1][3] - faces[1][1][1])
-        if area1 > area0 * 0.6:
-            return {"ok": False, "reason": "multi_face", "face_count": len(faces)}
-
+    face_count = len(faces)
+    short_side = float(min(faces[0][1][2] - faces[0][1][0], faces[0][1][3] - faces[0][1][1]))
     if short_side < MIN_FACE_PX:
         return {"ok": False, "reason": "face_too_small", "face_px": int(short_side)}
 
-    # 小脸：先裁脸放大重检，关键点落在放大图上，对齐更准
-    lowq = short_side < LOW_RES_FACE_PX
-    work, wkps = img, kps
-    refined = False
-    if lowq:
-        got = _refine_face(img, det, box)
-        if got is not None:
-            work, _, wkps = got
-            refined = True
+    cands = []
+    for score, box, kps in faces[:MAX_CANDIDATES]:
+        short = float(min(box[2] - box[0], box[3] - box[1]))
+        if short < MIN_FACE_PX:
+            continue
+        # 小脸：先裁脸放大重检，关键点落在放大图上，对齐更准
+        is_lowq = short < LOW_RES_FACE_PX
+        work, wkps = img, kps
+        if is_lowq:
+            got = _refine_face(img, det, box)
+            if got is not None:
+                work, _, wkps = got
+        m, _ = cv2.estimateAffinePartial2D(
+            wkps.astype(np.float32), ARC_TEMPLATE, method=cv2.LMEDS
+        )
+        if m is None:
+            continue
+        aligned = cv2.warpAffine(work, m, (112, 112), borderValue=0.0)
+        emb = rec.embed(aligned)
+        if emb is None:
+            continue
+        cands.append({"emb": emb, "short": short, "score": score, "lowq": is_lowq})
 
-    m, _ = cv2.estimateAffinePartial2D(
-        wkps.astype(np.float32), ARC_TEMPLATE, method=cv2.LMEDS
-    )
-    if m is None:
-        return {"ok": False, "reason": "align_failed"}
-    aligned = cv2.warpAffine(work, m, (112, 112), borderValue=0.0)
-    emb = rec.embed(aligned)
-    if emb is None:
-        return {"ok": False, "reason": "embed_failed"}
+    if not cands:
+        return {"ok": False, "reason": "align_failed" if face_count else "no_face"}
+
+    # 候选脸全部留作配对用（多给几个候选只会让分数更准）；
+    # 另按「同一个人」聚类，判断这张图上到底出现了几个人。
+    reps = []
+    for c in cands:
+        if all(float(c["emb"] @ r) < DUP_SIM for r in reps):
+            reps.append(c["emb"])
+
     return {
         "ok": True,
-        "emb": emb,
-        "score": round(score, 3),
-        "face_px": int(short_side),
-        "lowq": lowq,
-        "refined": refined,
+        "embs": [k["emb"] for k in cands],
+        "score": round(cands[0]["score"], 3),
+        "face_px": int(cands[0]["short"]),
+        "lowq": any(k["lowq"] for k in cands),
+        "multi": len(reps) > 1,
         "enhanced": enhanced,
-        "face_count": len(faces),
+        "face_count": face_count,
     }
 
 
 # ---- 一一对应 -------------------------------------------------------------
+def _image_scores(ok_a, ok_b):
+    """图 × 图的相似度矩阵：取两张图内所有候选脸组合里的最高分。
+
+    单脸图就是普通余弦相似度；证件页有多张候选脸（主照片 + 防伪副像）时，
+    哪张脸和对面最像就用哪张，等于在配对阶段顺便把「主体」定下来。
+    """
+    rows_a = [(i, e) for i, it in enumerate(ok_a) for e in it["embs"]]
+    rows_b = [(j, e) for j, it in enumerate(ok_b) for e in it["embs"]]
+    mat_a = np.stack([e for _, e in rows_a])
+    mat_b = np.stack([e for _, e in rows_b])
+    full = mat_a @ mat_b.T
+    out = np.zeros((len(ok_a), len(ok_b)), dtype=np.float32)
+    for r, (i, _) in enumerate(rows_a):
+        for c, (j, _) in enumerate(rows_b):
+            if full[r, c] > out[i, j]:
+                out[i, j] = full[r, c]
+    return out
+
+
 def assign(scores, low):
     """全局最优一一对应（匈牙利 + 哑元处理数量不等）。返回 (i, j) 列表。"""
     n, m = scores.shape
@@ -492,18 +527,26 @@ def jpeg_stream(path, max_edge=1200, quality=82):
 
 def write_docx(out_path, pairs, unmatched_a, unmatched_b, skipped, args):
     from docx import Document
+    from docx.enum.section import WD_ORIENT
     from docx.enum.text import WD_ALIGN_PARAGRAPH
     from docx.oxml.ns import qn
     from docx.shared import Cm, Pt
 
     doc = Document()
+    # 横向 A4：一对证件页 + 照片并排时，竖排版心太窄、照片被压得很小
     sec = doc.sections[0]
-    sec.page_width = Cm(21.0)
-    sec.page_height = Cm(29.7)
-    sec.left_margin = Cm(2.0)
-    sec.right_margin = Cm(2.0)
-    sec.top_margin = Cm(1.8)
-    sec.bottom_margin = Cm(1.8)
+    sec.orientation = WD_ORIENT.LANDSCAPE
+    sec.page_width = Cm(29.7)
+    sec.page_height = Cm(21.0)
+    sec.left_margin = Cm(1.6)
+    sec.right_margin = Cm(1.6)
+    sec.top_margin = Cm(1.5)
+    sec.bottom_margin = Cm(1.5)
+
+    # 版心：宽 29.7-3.2=26.5cm、高 21-3=18cm；两张并排各留 12.4cm 宽、16.6cm 高
+    # （高度留 1.4cm 余量，避免 Word 的行高把一对照片挤到下一页）
+    PIC_MAX_W = 12.4
+    PIC_MAX_H = 16.6
 
     style = doc.styles["Normal"]
     style.font.name = "Microsoft YaHei"
@@ -524,10 +567,10 @@ def write_docx(out_path, pairs, unmatched_a, unmatched_b, skipped, args):
             else:
                 stream, iw, ih = got
                 # 竖图按高度封顶，横图按宽度封顶，两张并排不超版心
-                if ih / float(iw) > 10.3 / 7.5:
-                    p.add_run().add_picture(stream, height=Cm(10.3))
+                if ih / float(iw) > PIC_MAX_H / PIC_MAX_W:
+                    p.add_run().add_picture(stream, height=Cm(PIC_MAX_H))
                 else:
-                    p.add_run().add_picture(stream, width=Cm(7.5))
+                    p.add_run().add_picture(stream, width=Cm(PIC_MAX_W))
             if k == 0:
                 p.add_run("   ")
 
@@ -590,7 +633,7 @@ def main():
     ap.add_argument("--group-a", default="第一组")
     ap.add_argument("--group-b", default="第二组")
     ap.add_argument("--high", type=float, default=0.4)
-    ap.add_argument("--low", type=float, default=0.25)
+    ap.add_argument("--low", type=float, default=0.3)
     args = ap.parse_args()
 
     def load_list(raw):
@@ -626,35 +669,34 @@ def main():
 
     def run_group(paths, label):
         nonlocal done
-        embs, good, bad = [], [], []
+        good, bad = [], []
         for path in paths:
             emit({"t": "p", "pct": 5 + 90.0 * done / total, "label": label, "name": os.path.basename(path)})
             info = analyze(path, det, rec)
             if info.get("ok"):
-                embs.append(info["emb"])
                 good.append(
                     {
                         "path": path,
                         "lowq": bool(info.get("lowq")),
+                        "multi": bool(info.get("multi")),
                         "face_px": int(info.get("face_px") or 0),
+                        "embs": info["embs"],
                     }
                 )
             else:
                 bad.append({"path": path, "reason": _reason_text(info.get("reason"))})
             done += 1
             emit({"t": "p", "pct": 5 + 90.0 * done / total, "label": label, "name": os.path.basename(path)})
-        return embs, good, bad
+        return good, bad
 
-    emb_a, ok_a, bad_a = run_group(group_a, args.group_a)
-    emb_b, ok_b, bad_b = run_group(group_b, args.group_b)
+    ok_a, bad_a = run_group(group_a, args.group_a)
+    ok_b, bad_b = run_group(group_b, args.group_b)
 
     skipped = bad_a + bad_b
     pairs, unmatched_a, unmatched_b = [], [], []
 
-    if emb_a and emb_b:
-        mat_a = np.stack(emb_a)
-        mat_b = np.stack(emb_b)
-        scores = mat_a @ mat_b.T
+    if ok_a and ok_b:
+        scores = _image_scores(ok_a, ok_b)
         assigned = assign(scores, args.low)
         used_a, used_b = set(), set()
         for i, j in assigned:
@@ -663,6 +705,8 @@ def main():
             s = float(scores[i, j])
             a_item, b_item = ok_a[i], ok_b[j]
             lowq = bool(a_item["lowq"] or b_item["lowq"])
+            # 图上不止一个人时，即使分数够高也只标「待人工复核」
+            auto = s >= args.high and not (a_item["multi"] or b_item["multi"])
             pairs.append(
                 {
                     "idx": i,
@@ -670,7 +714,7 @@ def main():
                     "b": b_item["path"],
                     "score": s,
                     "lowq": lowq,
-                    "status": "自动通过" if s >= args.high else "待人工复核",
+                    "status": "自动通过" if auto else "待人工复核",
                 }
             )
         # 默认按第一组（A 组）照片的上传先后排列，不再按相似度分数排序

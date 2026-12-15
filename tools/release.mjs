@@ -95,14 +95,54 @@ if (flag('dry-run')) {
 }
 rl?.close();
 
-// ---------- 3. 写版本号（保持原文件格式，只替换那一个字段） ----------
+// ---------- 3. 写版本号（失败必须整段退回去） ----------
 console.log('');
 info(`[1/4] 写入版本号 ${version}`);
+
+// 版本号只能在构建前写：tauri build 从 tauri.conf.json 取版本，安装包文件名也依赖它。
+// 但构建/上传任何一步失败、或中途 Ctrl+C，都不该把它留在磁盘上 ——
+// 否则下次 push 会在错的版本上再 +1，空跳号，还要人工记住用 --version 补救。
+const LOCK = 'src-tauri/Cargo.lock';
+const snapshots = new Map(); // 文件 -> 写入前的原文
+let released = false;        // 已经有东西真正发出去：此后的版本号必须保留
+
+function rollbackVersion(reason) {
+    let touched = false;
+    for (const [file, text] of snapshots) {
+        try {
+            if (readFileSync(file, 'utf8') === text) continue;
+            writeFileSync(file, text, 'utf8');
+            console.log(`      已还原 ${file}`);
+            touched = true;
+        } catch { /* 还原失败不阻断退出 */ }
+    }
+    // Cargo.lock 的那条版本是 cargo 在构建时跟着同步的，单独改回去
+    try {
+        if (existsSync(LOCK)) {
+            const text = readFileSync(LOCK, 'utf8');
+            const re = /(name = "desktop-pet-tool"\r?\nversion = ")[^"]+(")/;
+            if (re.test(text)) {
+                writeFileSync(LOCK, text.replace(re, `$1${current}$2`), 'utf8');
+                touched = true;
+            }
+        }
+    } catch { /* 忽略 */ }
+    if (touched) warn(`版本号已退回 ${current}（${reason}）。修好后直接重跑 yarn push 即可，不会跳号。`);
+}
+
+function cleanup(reason) {
+    if (released) return;
+    released = true; // 防止 exit / SIGINT 重复触发
+    rollbackVersion(reason);
+}
+process.on('exit', (code) => { if (code !== 0) cleanup(`退出码 ${code}`); });
+process.on('SIGINT', () => { cleanup('已中断'); process.exit(130); });
 
 const replaceFirst = (file, pattern, to) => {
     const text = readFileSync(file, 'utf8');
     const re = new RegExp(pattern, 'm');
     if (!re.test(text)) throw new Error(`${file} 里没有找到版本号字段`);
+    if (!snapshots.has(file)) snapshots.set(file, text);
     writeFileSync(file, text.replace(re, to), 'utf8');
     console.log(`      ${file}`);
 };
@@ -131,7 +171,7 @@ if (flag('skip-build')) {
         env: { ...process.env, TAURI_SIGNING_PRIVATE_KEY: KEY_PATH, TAURI_SIGNING_PRIVATE_KEY_PASSWORD: '' },
     });
     if (r.status !== 0) {
-        throw new Error(`构建失败（退出码 ${r.status}）。版本号已经是 ${version}，重跑时用 --version ${version} 指定，避免再 +1。`);
+        throw new Error(`构建失败（退出码 ${r.status}）`);
     }
 }
 if (!existsSync(sigPath)) throw new Error(`没找到签名文件：${sigPath}（构建时是不是漏了 TAURI_SIGNING_PRIVATE_KEY？）`);
@@ -237,6 +277,7 @@ async function loadCredential() {
 if (flag('skip-upload')) {
     info('[4/4] 跳过上传，文件已就绪：');
     objects.forEach((o) => console.log(`      ${o.local}  ->  ${o.key}`));
+    released = true; // 有意保留这次构建的版本号，之后可用 --skip-build 补传
     process.exit(0);
 }
 
@@ -274,6 +315,9 @@ if (coscliOk) {
         console.log('OK');
     }
 }
+
+// 四个对象都传上去了，版本号必须留住，不能再回滚
+released = true;
 
 // ---------- 7. 回读校验 ----------
 console.log('');

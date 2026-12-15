@@ -580,9 +580,10 @@ async function expand(mode = 'url') {
     return;
   }
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
-  if (docs.open || dd.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || todo.open) {
+  if (docs.open || dd.open || ip.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || todo.open) {
     if (docs.open) hideDocsPanel();
     if (dd.open) hideDdPanel();
+    if (ip.open) hideIpPanel();
     if (face.open) hideFacePanel();
     if (wm.open) hideWmPanel();
     if (fs.open) hideFsPanel();
@@ -680,6 +681,7 @@ document.addEventListener('mouseup', (e) => {
         if (shred.open) hideShredPanel();
         if (album.open) hideAlbumPanel();
         if (idcard.open) hideIdcardPanel();
+        if (ip.open) hideIpPanel();
         if (exState.open) hideExPanel();
         if (rail.open) hideRailPanel();
         if (room.open) hideRoomPanel();
@@ -696,6 +698,7 @@ document.addEventListener('mouseup', (e) => {
       && !e.target.closest('#faceBubble') && !e.target.closest('#wmBubble')
       && !e.target.closest('#fsBubble') && !e.target.closest('#shredBubble')
       && !e.target.closest('#albumBubble') && !e.target.closest('#idcardBubble')
+      && !e.target.closest('#ipBubble')
       && !e.target.closest('#exBubble')
       && !e.target.closest('#railBubble')
       && !e.target.closest('#roomBubble')
@@ -713,6 +716,7 @@ document.addEventListener('mouseup', (e) => {
       if (shred.open) hideShredPanel();
       if (album.open) hideAlbumPanel();
       if (idcard.open) hideIdcardPanel();
+      if (ip.open) hideIpPanel();
       if (exState.open) hideExPanel();
       if (rail.open) hideRailPanel();
       if (room.open) hideRoomPanel();
@@ -773,6 +777,7 @@ const CTX_ICONS = {
   face: '<circle cx="10" cy="10" r="6.6"/><path d="M7.8 8.6h.01M12.2 8.6h.01"/><path d="M7.4 12.2a3 3 0 0 0 5.2 0"/>',
   album: '<rect x="3.8" y="3.8" width="5.4" height="5.4" rx="1.4"/><rect x="10.8" y="3.8" width="5.4" height="5.4" rx="1.4"/><rect x="3.8" y="10.8" width="5.4" height="5.4" rx="1.4"/><rect x="10.8" y="10.8" width="5.4" height="5.4" rx="1.4"/>',
   idcard: '<rect x="3" y="5.2" width="14" height="9.6" rx="2"/><circle cx="7.6" cy="9.4" r="1.5"/><path d="M5.4 12.7c.6-.9 1.3-1.4 2.2-1.4s1.6.5 2.2 1.4"/><path d="M11.6 9.4h3.2M11.6 12.2h3.2"/>',
+  idphoto: '<rect x="3.6" y="3.6" width="12.8" height="12.8" rx="2"/><circle cx="10" cy="8.6" r="1.9"/><path d="M6.6 14.1c.7-1.7 1.9-2.6 3.4-2.6s2.7.9 3.4 2.6"/>',
   extract: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3l1.5 2h5A1.5 1.5 0 0 1 16 8.5v5A1.5 1.5 0 0 1 14.5 15H5a1.5 1.5 0 0 1-1.5-1.5Z"/><path d="M10 9.2v3.6M8.3 11.2 10 12.9l1.7-1.7"/>',
   note: '<path d="M3.5 7.5V5.2a1.7 1.7 0 0 1 1.7-1.7h2.3M12.5 3.5h2.3a1.7 1.7 0 0 1 1.7 1.7v2.3M16.5 12.5v2.3a1.7 1.7 0 0 1-1.7 1.7h-2.3M7.5 16.5H5.2a1.7 1.7 0 0 1-1.7-1.7v-2.3"/><circle cx="10" cy="10" r="2.4"/>',
   todo: '<rect x="3.5" y="4.8" width="13" height="11.4" rx="2"/><path d="M3.5 8.2h13"/><path d="M6.9 3.4v2.6M13.1 3.4v2.6"/><path d="M7.3 11.6l1.4 1.4 3.1-3.1"/>',
@@ -1150,6 +1155,7 @@ document.addEventListener('keydown', (e) => {
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (ip.open) hideIpPanel();
   if (exState.open) hideExPanel();
   if (rail.open) hideRailPanel();
   if (room.open) hideRoomPanel();
@@ -1501,6 +1507,7 @@ window.api.onOutsideClick(() => {
   if (roomPickerOpen || Date.now() < roomSuppressUntil) return;
   if (trPickerOpen || Date.now() < trSuppressUntil) return;
   if (ddPickerOpen || Date.now() < ddSuppressUntil) return;
+  if (ipPickerOpen || Date.now() < ipSuppressUntil) return;
   if (expanded) collapse();
   if (docs.open) hideDocsPanel();
   if (dd.open) hideDdPanel();
@@ -1510,6 +1517,7 @@ window.api.onOutsideClick(() => {
   if (shred.open) hideShredPanel();
   if (album.open) hideAlbumPanel();
   if (idcard.open) hideIdcardPanel();
+  if (ip.open) hideIpPanel();
   if (exState.open) hideExPanel();
   if (rail.open) hideRailPanel();
   if (room.open) hideRoomPanel();
@@ -1675,6 +1683,7 @@ async function hideOtherToolBubbles(except) {
   if (except !== 'wm' && wm.open) { hideWmPanel(); any = true; }
   if (except !== 'album' && album.open) { hideAlbumPanel(); any = true; }
   if (except !== 'idcard' && idcard.open) { hideIdcardPanel(); any = true; }
+  if (except !== 'ip' && ip.open) { hideIpPanel(); any = true; }
   if (except !== 'ex' && exState.open) { hideExPanel(); any = true; }
   if (except !== 'rail' && rail.open) { hideRailPanel(); any = true; }
   if (except !== 'room' && room.open) { hideRoomPanel(); any = true; }
@@ -3840,6 +3849,351 @@ try {
   window.__TAURI__.event.listen('docdate-done', (e) => onDdDone(e.payload));
 } catch (err) {
   console.error('文档日期格式调整事件监听注册失败', err);
+}
+
+// ===== 寸照压缩转换（业务工具）：照片 → 指定格式 + 指定体积上限 =====
+// 和「日常工具 → 文档工具」里的图片压缩不是一回事：那边按档位估体积，
+// 这边是硬上限——报名、政务、考试系统上传照片常常卡死「不超过 80KB 且必须是 jpg」。
+// 后端做法是固定尺寸二分质量，质量到底还超就按体积反推缩小尺寸，直到落进上限。
+const ipBubble = document.getElementById('ipBubble');
+const ipBack = document.getElementById('ipBack');
+const ipClose = document.getElementById('ipClose');
+const ipList = document.getElementById('ipList');
+const ipFormats = document.getElementById('ipFormats');
+const ipSizes = document.getElementById('ipSizes');
+const ipHint = document.getElementById('ipHint');
+const ipActions = document.getElementById('ipActions');
+const ipPick = document.getElementById('ipPick');
+const ipStart = document.getElementById('ipStart');
+const ipRun = document.getElementById('ipRun');
+const ipRunName = document.getElementById('ipRunName');
+const ipRunFill = document.getElementById('ipRunFill');
+const ipRunLabel = document.getElementById('ipRunLabel');
+const ipRunPct = document.getElementById('ipRunPct');
+const ipCancel = document.getElementById('ipCancel');
+const ipDone = document.getElementById('ipDone');
+const ipDoneMsg = document.getElementById('ipDoneMsg');
+const ipResults = document.getElementById('ipResults');
+const ipOpenDir = document.getElementById('ipOpenDir');
+const ipAgain = document.getElementById('ipAgain');
+
+// 气泡宽 320（.docs-bubble）+ 球右边距 22 + 边距，和其它业务工具保持同一套窗口尺寸
+const IP_W = 360;
+const IP_MAX_H = 520;
+
+// 输出格式：默认 JPEG（报名系统最常要的就是它），其余按常用顺序
+const IP_FORMATS = ['jpeg', 'png', 'webp', 'bmp'];
+const IP_FORMAT_LABELS = { jpeg: 'JPEG', png: 'PNG', webp: 'WEBP', bmp: 'BMP' };
+const IP_DEFAULT_FORMAT = 'jpeg';
+// 体积上限（KB）：默认 80K，最高到 2M
+const IP_SIZES = [20, 40, 80, 100, 200, 500, 1024, 2048];
+const IP_DEFAULT_KB = 80;
+
+// 格式芯片文案
+function ipFormatLabel(fmt) {
+  return IP_FORMAT_LABELS[fmt] || String(fmt).toUpperCase();
+}
+
+// 体积芯片文案：1024 以上按 M 显示
+function ipSizeLabel(kb) {
+  return kb >= 1024 ? `${Math.round(kb / 1024)}M` : `${kb}K`;
+}
+
+const ip = {
+  open: false,
+  running: false,
+  stage: 'choose',   // choose | running | done
+  items: [],
+  outputs: [],
+  fmt: IP_DEFAULT_FORMAT,
+  maxKb: IP_DEFAULT_KB,
+  lastPct: 0,
+};
+let ipPickerOpen = false;
+let ipSuppressUntil = 0;
+
+async function ipLayout() {
+  clearTimeout(ipBubble._hideTimer);
+  ipBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(panelMaxH(IP_MAX_H), Math.max(160, ipBubble.offsetHeight));
+  await resizeNow(IP_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => { if (ip.open) bubbleShow(ipBubble); });
+}
+
+async function openIpPanel() {
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('ip');
+  if (seq !== toolOpenSeq) return;
+  ip.open = true;
+  // 完成页 / 进度页再打开时保持原页面，只有首页才重置
+  if (ip.stage !== 'done' && ip.stage !== 'running') ip.stage = 'choose';
+  renderIp();
+  await ipLayout();
+}
+
+function hideIpPanel() {
+  if (!ip.open) return;
+  ip.open = false;
+  bubbleHide(ipBubble);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+  if (!ip.running) resetIdleTimer();
+}
+
+function renderIpFormats() {
+  if (!ipFormats.childElementCount) {
+    IP_FORMATS.forEach((f) => {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.dataset.fmt = f;
+      chip.textContent = ipFormatLabel(f);
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (ip.running) return;
+        ip.fmt = f;
+        renderIp();
+        ipLayout();
+      });
+      ipFormats.appendChild(chip);
+    });
+  }
+  Array.from(ipFormats.children).forEach((c) => {
+    c.classList.toggle('active', c.dataset.fmt === ip.fmt);
+  });
+}
+
+function renderIpSizes() {
+  if (!ipSizes.childElementCount) {
+    IP_SIZES.forEach((kb) => {
+      const chip = document.createElement('button');
+      chip.className = 'chip';
+      chip.dataset.kb = String(kb);
+      chip.textContent = ipSizeLabel(kb);
+      chip.addEventListener('click', (e) => {
+        e.stopPropagation();
+        if (ip.running) return;
+        ip.maxKb = kb;
+        renderIp();
+        ipLayout();
+      });
+      ipSizes.appendChild(chip);
+    });
+  }
+  Array.from(ipSizes.children).forEach((c) => {
+    c.classList.toggle('active', Number(c.dataset.kb) === ip.maxKb);
+  });
+}
+
+function renderIpList() {
+  ipList.innerHTML = '';
+  if (!ip.items.length) {
+    const empty = document.createElement('div');
+    empty.className = 'docs-empty';
+    empty.textContent = T('ip.listEmpty');
+    ipList.appendChild(empty);
+    return;
+  }
+  ip.items.forEach((f, idx) => {
+    const row = document.createElement('div');
+    row.className = 'docs-file-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = f.name;
+    name.title = f.path;
+    const size = document.createElement('span');
+    size.className = 'size';
+    size.textContent = f.sizeLabel || '';
+    const remove = document.createElement('button');
+    remove.className = 'remove';
+    remove.textContent = '×';
+    remove.title = T('docs.remove');
+    remove.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (ip.running) return;
+      ip.items.splice(idx, 1);
+      renderIp();
+      ipLayout();
+    });
+    row.append(name, size, remove);
+    ipList.appendChild(row);
+  });
+}
+
+function renderIp() {
+  const showChoose = ip.stage === 'choose';
+  const onDone = ip.stage === 'done';
+  renderIpList();
+  ipFormats.classList.toggle('hidden', !showChoose);
+  ipSizes.classList.toggle('hidden', !showChoose);
+  ipHint.classList.toggle('hidden', !showChoose);
+  ipActions.classList.toggle('hidden', !showChoose);
+  ipRun.classList.toggle('hidden', ip.stage !== 'running');
+  ipDone.classList.toggle('hidden', !onDone);
+  ipBack.classList.toggle('hidden', !onDone);
+  ipPick.textContent = ip.items.length ? T('ip.pickMore') : T('ip.pick');
+  ipStart.disabled = ip.running || !ip.items.length;
+
+  if (showChoose) {
+    renderIpFormats();
+    renderIpSizes();
+    ipHint.textContent = ip.items.length
+      ? T('ip.hintReady', { n: ip.items.length, fmt: ipFormatLabel(ip.fmt), kb: ipSizeLabel(ip.maxKb) })
+      : T('ip.hintEmpty');
+  }
+}
+
+async function pickIp() {
+  ipPickerOpen = true;
+  try {
+    const picked = await invoke('idphoto_pick');
+    const list = Array.isArray(picked) ? picked : [];
+    let added = 0;
+    let rejected = null;
+    list.forEach((f) => {
+      if (!f.ok) {
+        if (!rejected) rejected = f;
+        return;
+      }
+      if (ip.items.some((x) => x.path === f.path)) return;
+      ip.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
+      added += 1;
+    });
+    await hideOtherToolBubbles('ip');
+    ip.open = true;
+    ip.stage = 'choose';
+    renderIp();
+    if (!added && rejected) {
+      ipHint.textContent = T('ip.unsupported', { name: rejected.name, reason: rejected.reason });
+      ipHint.classList.remove('hidden');
+    }
+    await ipLayout();
+  } catch (err) {
+    await hideOtherToolBubbles('ip');
+    ip.open = true;
+    ip.stage = 'choose';
+    renderIp();
+    ipHint.textContent = T('ip.pickFailed', { err: String(err) });
+    ipHint.classList.remove('hidden');
+    await ipLayout();
+  } finally {
+    ipPickerOpen = false;
+  }
+}
+
+async function startIp() {
+  if (ip.running || !ip.items.length) return;
+  ip.running = true;
+  ip.stage = 'running';
+  ip.outputs = [];
+  ipRunName.textContent = ip.items[0].name;
+  ipRunLabel.textContent = T('ip.runStart');
+  ipRunPct.textContent = '0%';
+  ipRunFill.style.width = '0%';
+  ip.lastPct = 0;
+  renderIp();
+  await ipLayout();
+  showRing(0);
+
+  try {
+    await invoke('idphoto_start', {
+      files: ip.items.map((f) => f.path),
+      format: ip.fmt,
+      maxKb: ip.maxKb,
+    });
+  } catch (err) {
+    ip.running = false;
+    hideRing();
+    onIpDone({ ok: false, message: String(err), outdir: '', outputs: [] });
+  }
+}
+
+function onIpProgress(payload) {
+  if (!payload || !ip.running) return;
+  const pct = Math.max(0, Math.min(100, Number(payload.percent) || 0));
+  // 压缩会分几档试，个别环节百分比会回退，回退不画
+  if (pct < ip.lastPct) return;
+  ip.lastPct = pct;
+  ipRunFill.style.width = `${pct}%`;
+  ipRunPct.textContent = `${Math.round(pct)}%`;
+  if (payload.name) ipRunName.textContent = payload.name;
+  if (payload.label) ipRunLabel.textContent = payload.label;
+  updateRing(pct);
+}
+
+function onIpDone(payload) {
+  const ok = !!(payload && payload.ok);
+  ip.running = false;
+  hideRing();
+  ip.outputs = (payload && payload.outputs) || [];
+  ip.stage = 'done';
+
+  ipDoneMsg.textContent = (payload && payload.message) || T(ok ? 'ip.success' : 'ip.failed');
+  ipDoneMsg.className = 'docs-done-msg' + (ok ? '' : ' err');
+
+  ipResults.innerHTML = '';
+  ip.outputs.forEach((item) => {
+    const row = document.createElement('div');
+    row.className = 'docs-result-row';
+    const name = document.createElement('span');
+    name.className = 'name';
+    name.textContent = item.name;
+    name.title = item.path;
+    const note = document.createElement('span');
+    note.className = 'delta';
+    note.textContent = item.note || '';
+    row.append(name, note);
+    ipResults.appendChild(row);
+  });
+  ipOpenDir.disabled = !ok;
+
+  if (ok) ip.items = [];
+
+  if (!ip.open) {
+    showMsg(ok ? T('ip.doneToast') : T('ip.failedToast'), 2600);
+    return;
+  }
+  renderIp();
+  ipLayout();
+}
+
+ipPick.addEventListener('click', (e) => { e.stopPropagation(); pickIp(); });
+ipStart.addEventListener('click', (e) => { e.stopPropagation(); startIp(); });
+ipCancel.addEventListener('click', (e) => {
+  e.stopPropagation();
+  invoke('idphoto_cancel').catch(() => {});
+  ipRunLabel.textContent = T('ip.canceling');
+});
+ipOpenDir.addEventListener('click', (e) => {
+  e.stopPropagation();
+  ipSuppressUntil = Date.now() + 1500;
+  invoke('idphoto_open_outdir', { paths: ip.outputs.map((o) => o.path) }).catch(() => {});
+});
+ipBack.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (ip.running) return;
+  ip.stage = 'choose';
+  ip.outputs = [];
+  renderIp();
+  ipLayout();
+});
+ipAgain.addEventListener('click', (e) => {
+  e.stopPropagation();
+  ip.stage = 'choose';
+  ip.items = [];
+  ip.outputs = [];
+  hideIpPanel();
+});
+ipClose.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (ip.running) invoke('idphoto_cancel').catch(() => {});
+  hideIpPanel();
+});
+
+try {
+  window.__TAURI__.event.listen('idphoto-open', () => openIpPanel());
+  window.__TAURI__.event.listen('idphoto-progress', (e) => onIpProgress(e.payload));
+  window.__TAURI__.event.listen('idphoto-done', (e) => onIpDone(e.payload));
+} catch (err) {
+  console.error('寸照压缩转换事件监听注册失败', err);
 }
 
 // ===== 台湾分房表信息提取：分房表 doc/docx → 客人信息 xlsx（纯规则解析，不联网） =====

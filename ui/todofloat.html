@@ -152,6 +152,17 @@
   .edit-input::placeholder { color: var(--ink-3); }
 
   .empty { padding: 16px 2px 14px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
+  /* 今天空着、但后面还有安排：提示压缩成一行，把地方留给未来的待办 */
+  .empty.tight { padding: 6px 2px 8px; }
+
+  /* 未来待办按天分组：一条细分隔线 + 「明天 · 12-16 周三」这样的日头 */
+  .grp {
+    display: flex; align-items: baseline; gap: 6px;
+    padding: 8px 4px 2px; margin-top: 2px;
+    border-top: 1px solid var(--line);
+  }
+  .grp .grp-day { font-size: 11px; font-weight: 600; color: var(--ink-2); letter-spacing: 0.2px; }
+  .grp .grp-stat { margin-left: auto; font-size: 10.5px; color: var(--ink-3); flex: none; }
   .msg { padding: 14px 2px 12px; text-align: center; font-size: 11.5px; color: var(--ink-3); }
   .hidden { display: none !important; }
 </style>
@@ -230,15 +241,62 @@
   }
 
 
+  // 未来待办一次往后看一年：面板里不点日历也能看到后面几天的安排。
+  // 服务端若对日期区间跨度有上限，load() 会退回只取今天（老行为）。
+  const FUTURE_DAYS = 366;
+
+  const addDays = (day, n) => {
+    const d = parse(day);
+    d.setDate(d.getDate() + n);
+    return ymd(d);
+  };
+
+  // 未来待办按天分组，日期升序；今天以前的（跨日瞬间的残留）不画
+  function futureGroups() {
+    const map = new Map();
+    items.forEach((it) => {
+      if (it.day <= today) return;
+      if (!map.has(it.day)) map.set(it.day, []);
+      map.get(it.day).push(it);
+    });
+    return [...map.entries()]
+      .sort((a, b) => (a[0] < b[0] ? -1 : 1))
+      .map(([day, list]) => ({ day, list }));
+  }
+
+  // 分组标题：先给相对天数（明天 / 后天 / 10天后），再跟具体日期，远的也不丢信息
+  function futureLabel(day) {
+    const d = parse(day);
+    const diff = Math.round((d - parse(today)) / 86400000);
+    const wd = window.I18N.isEn() ? WEEK_EN[d.getDay()] : WEEK_ZH[d.getDay()];
+    const date =
+      d.getFullYear() === parse(today).getFullYear()
+        ? T('todo.dayLabel', { m: d.getMonth() + 1, d: d.getDate(), wd })
+        : `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${wd}`;
+    let head = T('todo.floatInDays', { n: diff });
+    if (diff === 1) head = T('todo.floatTomorrow');
+    else if (diff === 2) head = T('todo.floatDayAfter');
+    return `${head} · ${date}`;
+  }
+
   function render() {
     renderHead();
     const box = $('items');
     box.replaceChildren();
-    const total = items.length;
-    const done = items.filter((x) => x.done).length;
-    $('stat').textContent = total ? `${done}/${total}` : '';
 
-    if (!total && !adding) {
+    const mine = items.filter((it) => it.day === today);
+    const groups = futureGroups();
+    const total = mine.length;
+    const done = mine.filter((x) => x.done).length;
+    const futureCount = groups.reduce((n, g) => n + g.list.length, 0);
+
+    // 表头统计只算今天；后面还有安排时补一个「+N」，收起态也能看出来
+    let stat = total ? `${done}/${total}` : '';
+    if (futureCount) stat = stat ? `${stat} +${futureCount}` : `+${futureCount}`;
+    $('stat').textContent = stat;
+    $('stat').title = futureCount ? T('todo.floatFutureTip', { n: futureCount }) : '';
+
+    if (!total && !adding && !futureCount) {
       const empty = document.createElement('div');
       empty.className = 'empty';
       empty.textContent = T('todo.floatEmpty');
@@ -247,77 +305,102 @@
       return;
     }
 
-    items.forEach((it) => {
-      const row = document.createElement('div');
-      row.className = 'item' + (it.done ? ' done' : '');
-      row.title = T('todo.dblEdit');
+    // 今天空着但后面有计划：提示压成一行，别把面板撑高
+    if (!total && !adding) {
+      const empty = document.createElement('div');
+      empty.className = 'empty tight';
+      empty.textContent = T('todo.floatEmpty');
+      box.appendChild(empty);
+    }
 
-      const chk = document.createElement('button');
-      chk.className = 'chk';
-      chk.type = 'button';
-      chk.title = it.done ? T('todo.undo') : T('todo.done');
-      chk.addEventListener('click', () => toggle(it));
+    mine.forEach((it) => box.appendChild(makeRow(it)));
+    if (adding) appendEditingRow(box);
 
-      if (editingId === it.id) {
-        const inp = document.createElement('input');
-        inp.className = 'edit-input';
-        inp.type = 'text';
-        inp.maxLength = 200;
-        inp.value = editDraft;
-        inp.addEventListener('input', () => {
-          editDraft = inp.value;
-        });
-        inp.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter') {
-            e.preventDefault();
-            commitEdit(it);
-          } else if (e.key === 'Escape') {
-            e.preventDefault();
-            cancelEdit();
-          }
-        });
-        inp.addEventListener('blur', () => {
-          if (editingId === it.id) commitEdit(it);
-        });
-        row.append(chk, inp);
-        editingInput = inp;
-        requestAnimationFrame(() => {
-          inp.focus();
-          try {
-            inp.setSelectionRange(inp.value.length, inp.value.length);
-          } catch (err) {
-            /* 忽略 */
-          }
-        });
-      } else {
-        const txt = document.createElement('span');
-        txt.className = 'txt';
-        txt.textContent = it.content;
-        row.append(chk, txt);
-      }
-
-      const del = document.createElement('button');
-      del.className = 'del';
-      del.type = 'button';
-      del.textContent = '×';
-      del.title = T('todo.delete');
-      del.addEventListener('click', (e) => {
-        e.stopPropagation();
-        removeItem(it);
-      });
-      row.appendChild(del);
-
-      // 双击整行进入修改（点勾选圈/删除/输入框时不触发）
-      row.addEventListener('dblclick', (e) => {
-        if (e.target.closest('button, input')) return;
-        startEdit(it);
-      });
-
-      box.appendChild(row);
+    groups.forEach((g) => {
+      const head = document.createElement('div');
+      head.className = 'grp';
+      const name = document.createElement('span');
+      name.className = 'grp-day';
+      name.textContent = futureLabel(g.day);
+      const cs = document.createElement('span');
+      cs.className = 'grp-stat';
+      cs.textContent = `${g.list.filter((x) => x.done).length}/${g.list.length}`;
+      head.append(name, cs);
+      box.appendChild(head);
+      g.list.forEach((it) => box.appendChild(makeRow(it)));
     });
 
-    if (adding) appendEditingRow(box);
     fitWindow();
+  }
+
+  // 一条待办的 DOM：勾选圈 + 文字（或双击后的输入框）+ 删除
+  function makeRow(it) {
+    const row = document.createElement('div');
+    row.className = 'item' + (it.done ? ' done' : '');
+    row.title = T('todo.dblEdit');
+
+    const chk = document.createElement('button');
+    chk.className = 'chk';
+    chk.type = 'button';
+    chk.title = it.done ? T('todo.undo') : T('todo.done');
+    chk.addEventListener('click', () => toggle(it));
+
+    if (editingId === it.id) {
+      const inp = document.createElement('input');
+      inp.className = 'edit-input';
+      inp.type = 'text';
+      inp.maxLength = 200;
+      inp.value = editDraft;
+      inp.addEventListener('input', () => {
+        editDraft = inp.value;
+      });
+      inp.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commitEdit(it);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          cancelEdit();
+        }
+      });
+      inp.addEventListener('blur', () => {
+        if (editingId === it.id) commitEdit(it);
+      });
+      row.append(chk, inp);
+      editingInput = inp;
+      requestAnimationFrame(() => {
+        inp.focus();
+        try {
+          inp.setSelectionRange(inp.value.length, inp.value.length);
+        } catch (err) {
+          /* 忽略 */
+        }
+      });
+    } else {
+      const txt = document.createElement('span');
+      txt.className = 'txt';
+      txt.textContent = it.content;
+      row.append(chk, txt);
+    }
+
+    const del = document.createElement('button');
+    del.className = 'del';
+    del.type = 'button';
+    del.textContent = '×';
+    del.title = T('todo.delete');
+    del.addEventListener('click', (e) => {
+      e.stopPropagation();
+      removeItem(it);
+    });
+    row.appendChild(del);
+
+    // 双击整行进入修改（点勾选圈/删除/输入框时不触发）
+    row.addEventListener('dblclick', (e) => {
+      if (e.target.closest('button, input')) return;
+      startEdit(it);
+    });
+
+    return row;
   }
 
   // 列表末尾的空输入行：回车保存，Esc 放弃，点别处也保存
@@ -577,7 +660,14 @@
 
   async function load() {
     try {
-      const list = await invoke('todo_list', { from: today, to: today });
+      // 一次把「今天 + 未来一年」拿回来，面板里直接按天分组展开；
+      // 跨度被服务端拒绝时退回只取今天，至少不影响当天清单。
+      let list;
+      try {
+        list = await invoke('todo_list', { from: today, to: addDays(today, FUTURE_DAYS) });
+      } catch (err) {
+        list = await invoke('todo_list', { from: today, to: today });
+      }
       items = (list || []).map((it) => ({
         id: Number(it.id),
         day: String(it.day || '').slice(0, 10),
@@ -593,6 +683,7 @@
       msg.textContent = T('todo.loadFailed', { err: String(e) });
       box.appendChild(msg);
       $('stat').textContent = '';
+      $('stat').title = '';
       fitWindow();
     }
   }

@@ -7,7 +7,8 @@
 //! - 日历 / 清单本身是主窗口里的**球边气泡**（`todoBubble`，见 ui/index.html + renderer.js），
 //!   菜单项只往主窗口发 `todo-open` 事件。不再新建独立窗口——Windows 上从同步命令里
 //!   build() 一个 WebView2 窗口会把主线程消息泵堵死，表现就是「点一下应用卡死」。
-//! - `todofloat`：毛玻璃悬浮窗，默认贴当前屏幕右上角，只显示「今天」的待办，
+//! - `todofloat`：毛玻璃悬浮窗，默认贴当前屏幕右上角，显示「今天」的待办，后面再把
+//!   未来一年的安排按天分组列出来（一次 `/api/todo/list` 取回，服务端限制跨度时退回只取今天），
 //!   可以逐条勾选完成；跨过 0 点后由后台线程发 `todo-day-changed`，自动换成新一天。
 //!
 //! 毛玻璃走 Win32 的 `SetWindowCompositionAttribute`（系统级 acrylic），
