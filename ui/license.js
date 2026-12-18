@@ -68,6 +68,29 @@ const DICT = {
     downloading: '加载中…',
     loading: '加载中…',
     refreshing: '刷新中…',
+    expiry: '到期时间',
+    valid: '有效期',
+    d30: '30 天',
+    d90: '90 天',
+    d365: '365 天',
+    permanent: '永久',
+    expired: '已到期',
+    setValidity: '续有效期',
+    validTitle: '续有效期',
+    validitySet: '已续期',
+    validHint: '续期时长会叠加在当前到期时间上（已到期的从现在起算）；选“永久”则长期有效',
+    validDays: '续期时长',
+    expiredMsg: '许可证已到期（{t}），请联系管理员续费',
+    validInfoUnused: '当前：未使用 · {v}，这里修改的是激活时起算的档位',
+    validInfoPermanent: '当前：永久有效 · 选天数会从现在起改为定期',
+    validInfoActive: '当前到期：{t}（剩余 {n} 天），续期后到期时间向后叠加',
+    validInfoExpired: '当前：已于 {t} 到期，续期从现在起算',
+    days: '天',
+    edit: '修改',
+    editTitle: '修改激活码信息',
+    editSaved: '已保存',
+    editInfo: '激活码：{code}',
+    editTip: '使用人 / 部门 / 备注 / 可用大版本可改；有效期只能在“续有效期”里调整。',
   },
   en: {
     activateTitle: 'Activate dpt',
@@ -119,6 +142,29 @@ const DICT = {
     downloading: 'Loading…',
     loading: 'Loading…',
     refreshing: 'Refreshing…',
+    expiry: 'Expires',
+    valid: 'Validity',
+    d30: '30 days',
+    d90: '90 days',
+    d365: '365 days',
+    permanent: 'Lifetime',
+    expired: 'Expired',
+    setValidity: 'Renew',
+    validTitle: 'Renew validity',
+    validitySet: 'Renewed',
+    validHint: 'Renewal days are added on top of the current expiry (expired codes start from now); pick Lifetime to keep it permanent.',
+    validDays: 'Renew for',
+    expiredMsg: 'License expired on {t} — please contact the admin to renew',
+    validInfoUnused: 'Now: unused · {v}; this changes the duration counted from activation',
+    validInfoPermanent: 'Now: never expires · choosing days converts it to timed from now',
+    validInfoActive: 'Current expiry: {t} ({n} days left); renewal adds on top of it',
+    validInfoExpired: 'Now: expired on {t}; renewal starts from now',
+    days: 'days',
+    edit: 'Edit',
+    editTitle: 'Edit activation code',
+    editSaved: 'Saved',
+    editInfo: 'Code: {code}',
+    editTip: 'Holder / dept / note / max version can be edited; validity can only be changed via “Renew”.',
   },
 };
 
@@ -149,6 +195,7 @@ function applyI18n() {
     'th-lan': 'lan',
     'th-host': 'host',
     'th-time': 'time',
+    'th-expiry': 'expiry',
     'th-op': 'op',
     'btn-refresh': 'refresh',
     'btn-new': 'newCode',
@@ -158,10 +205,24 @@ function applyI18n() {
     't-holder': 'holder',
     't-dept': 'dept',
     't-major': 'major',
+    't-valid-days': 'valid',
     't-major-tip': 'majorTip',
     't-note': 'note',
     'btn-new-cancel': 'cancel',
     'btn-new-create': 'create',
+    't-valid-title': 'validTitle',
+    't-valid-days2': 'validDays',
+    't-valid-hint': 'validHint',
+    'btn-valid-cancel': 'cancel',
+    'btn-valid-ok': 'ok',
+    't-edit-title': 'editTitle',
+    't-edit-holder': 'holder',
+    't-edit-dept': 'dept',
+    't-edit-major': 'major',
+    't-edit-note': 'note',
+    't-edit-tip': 'editTip',
+    'btn-edit-cancel': 'cancel',
+    'btn-edit-ok': 'ok',
     'confirm-cancel': 'cancel',
     'confirm-ok': 'ok',
     'empty': 'empty',
@@ -177,7 +238,16 @@ function applyI18n() {
   opt[0].textContent = LANG === 'en' ? 'All' : '全部';
   opt[1].textContent = T('unused');
   opt[2].textContent = T('used');
-  opt[3].textContent = T('revoked');
+  opt[3].textContent = T('expired');
+  opt[4].textContent = T('revoked');
+  // 有效期下拉（新建 / 续期共用同一套文案）
+  for (const sel of [$('n-valid'), $('v-valid')]) {
+    if (!sel) continue;
+    sel.options[0].textContent = T('d30');
+    sel.options[1].textContent = T('d90');
+    sel.options[2].textContent = T('d365');
+    sel.options[3].textContent = T('permanent');
+  }
 }
 
 function show(viewId) {
@@ -215,6 +285,11 @@ function fmtTime(v) {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
 }
 
+const fmtUnix = (sec) => (sec ? fmtTime(Number(sec) * 1000) : '');
+const fmtDay = (sec) => (sec ? fmtUnix(sec).slice(0, 10) : '-');
+const validLabel = (days) => (Number(days) === 0 ? T('permanent') : `${Number(days)} ${T('days')}`);
+const rowExpired = (r) => r.status === 'used' && r.expires_at != null && Number(r.expires_at) * 1000 <= Date.now();
+
 // ---------------- 激活 ----------------
 async function initActivate() {
   show('view-activate');
@@ -224,6 +299,8 @@ async function initActivate() {
     if (st.licensed) {
       setMsg('activate-msg', LANG === 'en' ? 'Already activated.' : '本机已激活。', true);
       $('btn-activate').disabled = true;
+    } else if (st.expired) {
+      setMsg('activate-msg', T('expiredMsg').replace('{t}', fmtDay(st.expiresAt)), false);
     }
   } catch (e) {
     setMsg('activate-msg', String(e));
@@ -279,7 +356,7 @@ async function doLogin() {
 }
 
 // ---------------- 激活码管理 ----------------
-const STATUS_TEXT = () => ({ unused: T('unused'), used: T('used'), revoked: T('revoked') });
+const STATUS_TEXT = () => ({ unused: T('unused'), used: T('used'), expired: T('expired'), revoked: T('revoked') });
 
 // ---------------- 加载态 ----------------
 // 表格的白雾遮罩：初始进入、刷新、增删改后重新拉数据时用
@@ -344,9 +421,10 @@ function renderRows(rows) {
 
     const tds = document.createElement('td');
     tds.className = 'status-col';
+    const eff = rowExpired(r) ? 'expired' : (r.status || 'unused');
     const sp = document.createElement('span');
-    sp.className = 'status ' + (r.status || 'unused');
-    sp.textContent = st[r.status] || r.status || '';
+    sp.className = 'status ' + eff;
+    sp.textContent = st[eff] || eff || '';
     tds.appendChild(sp);
     tr.appendChild(tds);
 
@@ -357,10 +435,29 @@ function renderRows(rows) {
     tr.appendChild(td(r.hostname, 'mono'));
     tr.appendChild(td(fmtTime(r.activated_at)));
 
+    // 到期时间：未使用的码显示「档位（激活后起算）」，已使用的显示具体到期时刻，永久显示「永久」
+    let expiryText;
+    if (r.status === 'unused') expiryText = validLabel(r.valid_days || 0);
+    else if (r.expires_at == null) expiryText = T('permanent');
+    else expiryText = fmtUnix(r.expires_at);
+    tr.appendChild(td(expiryText));
+
     const ops = document.createElement('td');
     ops.className = 'op-cell';
     const opBox = document.createElement('div');
     opBox.className = 'op';
+    const be = document.createElement('button');
+    be.className = 'btn tiny ghost';
+    be.textContent = T('edit');
+    be.addEventListener('click', () => openEditSheet(r));
+    opBox.appendChild(be);
+    if (r.status !== 'revoked') {
+      const bv = document.createElement('button');
+      bv.className = 'btn tiny ghost';
+      bv.textContent = T('setValidity');
+      bv.addEventListener('click', () => openValidSheet(r));
+      opBox.appendChild(bv);
+    }
     if (r.status === 'used') {
       const b = document.createElement('button');
       b.className = 'btn tiny ghost';
@@ -408,15 +505,16 @@ async function createCodes() {
   const dept = $('n-dept').value.trim();
   const note = $('n-note').value.trim();
   const maxMajor = Math.max(1, Math.min(99, Number($('n-major').value) || 1));
+  const validDays = Number($('n-valid').value);
   const btn = $('btn-new-create');
-  const fields = Array.from($('new-sheet').querySelectorAll('input'));
+  const fields = Array.from($('new-sheet').querySelectorAll('input,select'));
   // 生成期间：按钮转圈、表单锁住，既防连点也让人看清正在提交
   setBtnBusy(btn, true, T('creating'));
   $('btn-new-cancel').disabled = true;
   fields.forEach((el) => { el.disabled = true; });
   setMsg('new-msg', '');
   try {
-    const v = await invoke('admin_create_codes', { count, holder, dept, note, maxMajor });
+    const v = await invoke('admin_create_codes', { count, holder, dept, note, maxMajor, validDays: Number.isFinite(validDays) ? validDays : 0 });
     await loadCodes();
     // 生成后直接把码复制到剪贴板，然后关掉弹窗 + 轻提示，不留在表单里挡着表格
     const joined = v.codes.join('\n');
@@ -445,6 +543,104 @@ async function createCodes() {
 function initCodes() {
   show('view-codes');
   loadCodes();
+}
+
+// ---------------- 续有效期（有效期唯一修改入口） ----------------
+let validRow = null;
+
+function openValidSheet(r) {
+  validRow = r;
+  setMsg('valid-msg', '');
+  $('btn-valid-ok').disabled = false;
+  $('v-valid').value = String(Number(r.valid_days || 0));
+  const exp = r.expires_at != null ? Number(r.expires_at) : null;
+  const now = Math.floor(Date.now() / 1000);
+  let info;
+  if (r.status === 'unused') {
+    info = T('validInfoUnused').replace('{v}', validLabel(r.valid_days || 0));
+  } else if (exp === null) {
+    info = T('validInfoPermanent');
+  } else if (exp <= now) {
+    info = T('validInfoExpired').replace('{t}', fmtUnix(exp));
+  } else {
+    const left = Math.max(0, Math.ceil((exp - now) / 86400));
+    info = T('validInfoActive').replace('{t}', fmtUnix(exp)).replace('{n}', String(left));
+  }
+  $('valid-info').textContent = info;
+  $('valid-mask').classList.remove('hidden');
+  $('valid-sheet').classList.remove('hidden');
+}
+
+function closeValidSheet() {
+  validRow = null;
+  $('valid-mask').classList.add('hidden');
+  $('valid-sheet').classList.add('hidden');
+}
+
+async function submitValidSheet() {
+  if (!validRow) return;
+  const validDays = Number($('v-valid').value);
+  const btn = $('btn-valid-ok');
+  btn.disabled = true;
+  setMsg('valid-msg', '');
+  try {
+    const res = await invoke('admin_set_validity', {
+      id: validRow.id,
+      validDays: Number.isFinite(validDays) ? validDays : 0,
+    });
+    closeValidSheet();
+    await loadCodes();
+    let tip = T('validitySet');
+    if (res && res.expiresAt) tip += ` · ${fmtUnix(res.expiresAt)}`;
+    else if (res && res.status === 'unused') tip += ` · ${validLabel(res.validDays)}`;
+    showToast(tip);
+  } catch (e) {
+    setMsg('valid-msg', String(e));
+    btn.disabled = false;
+  }
+}
+
+// ---------------- 修改激活码信息（不含有效期） ----------------
+let editRow = null;
+
+function openEditSheet(r) {
+  editRow = r;
+  setMsg('edit-msg', '');
+  $('btn-edit-ok').disabled = false;
+  $('edit-info').textContent = T('editInfo').replace('{code}', r.code || '');
+  $('e-holder').value = r.holder || '';
+  $('e-dept').value = r.dept || '';
+  $('e-note').value = r.note || '';
+  $('e-major').value = String(Math.max(1, Math.min(99, Number(r.max_major) || 1)));
+  $('edit-mask').classList.remove('hidden');
+  $('edit-sheet').classList.remove('hidden');
+  $('e-holder').focus();
+}
+
+function closeEditSheet() {
+  editRow = null;
+  $('edit-mask').classList.add('hidden');
+  $('edit-sheet').classList.add('hidden');
+}
+
+async function submitEditSheet() {
+  if (!editRow) return;
+  const holder = $('e-holder').value.trim();
+  const dept = $('e-dept').value.trim();
+  const note = $('e-note').value.trim();
+  const maxMajor = Math.max(1, Math.min(99, Number($('e-major').value) || 1));
+  const btn = $('btn-edit-ok');
+  btn.disabled = true;
+  setMsg('edit-msg', '');
+  try {
+    await invoke('admin_update_code', { id: editRow.id, holder, dept, note, maxMajor });
+    closeEditSheet();
+    await loadCodes();
+    showToast(T('editSaved'));
+  } catch (e) {
+    setMsg('edit-msg', String(e));
+    btn.disabled = false;
+  }
 }
 
 // ---------------- 事件 ----------------
@@ -513,6 +709,14 @@ function bind() {
   // 生成中（按钮转圈）不允许点遮罩把表单收走，否则成功提示会看不到
   $('new-mask').addEventListener('click', () => { if ($('btn-new-create').disabled) return; showNewSheet(false); });
   $('btn-new-create').addEventListener('click', createCodes);
+
+  $('btn-valid-cancel').addEventListener('click', closeValidSheet);
+  $('valid-mask').addEventListener('click', closeValidSheet);
+  $('btn-valid-ok').addEventListener('click', submitValidSheet);
+
+  $('btn-edit-cancel').addEventListener('click', closeEditSheet);
+  $('edit-mask').addEventListener('click', closeEditSheet);
+  $('btn-edit-ok').addEventListener('click', submitEditSheet);
 
   $('confirm-ok').addEventListener('click', () => finishConfirm(true));
   $('confirm-cancel').addEventListener('click', () => finishConfirm(false));

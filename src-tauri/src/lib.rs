@@ -118,7 +118,7 @@ struct Config {
     /// 桌面主体样式："ball"（悬浮球，默认）| "pet"（动态宠物）。
     #[serde(default = "default_pet_style")]
     pet_style: String,
-    /// 选中的宠物 id："cat"（默认）| "bichon"。
+    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat"。
     #[serde(default = "default_pet_id")]
     pet_id: String,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
@@ -142,7 +142,7 @@ fn default_pet_style() -> String {
 }
 
 fn default_pet_id() -> String {
-    "cat".to_string()
+    "lihua".to_string()
 }
 
 fn default_lang() -> String {
@@ -399,7 +399,12 @@ fn config_path(app: &AppHandle) -> std::path::PathBuf {
 
 fn load_config(app: &AppHandle) -> Config {
     if let Ok(s) = std::fs::read_to_string(config_path(app)) {
-        if let Ok(c) = serde_json::from_str::<Config>(&s) {
+        if let Ok(mut c) = serde_json::from_str::<Config>(&s) {
+            // 狸花猫素材目录已从 cat 改名为 lihua，旧配置自动迁移一次
+            if c.pet_id == "cat" {
+                c.pet_id = "lihua".to_string();
+                save_config(app, &c);
+            }
             return c;
         }
     }
@@ -1069,7 +1074,7 @@ fn center_settings(w: &tauri::WebviewWindow, inner_h_css: f64) {
 #[tauri::command]
 async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置：语言已在首次启动时按系统自动判定，用户不需要进来改
     if !license::is_licensed(&app.state::<license::LicenseState>()) {
-        license::notify_unlicensed(&app);
+        license::notify_blocked(&app);
         return;
     }
     if let Some(w) = app.get_webview_window("settings") {
@@ -1176,7 +1181,7 @@ fn open_license_window_now(app: AppHandle, mode: &'static str) {
         let _ = w.close();
     }
     let (w, h) = match mode {
-        "codes" => (940.0_f64, 640.0_f64),
+        "codes" => (1180.0_f64, 660.0_f64),
         _ => (432.0_f64, 300.0_f64),
     };
     let lang = if i18n::is_en() { "en" } else { "zh" };
@@ -1248,14 +1253,19 @@ fn close_window(app: AppHandle, label: String) {
 
 #[tauri::command]
 fn license_status(app: AppHandle) -> serde_json::Value {
-    let info = license::current(&app.state::<license::LicenseState>());
+    let m = license::mode(&app.state::<license::LicenseState>());
+    let licensed = m.is_valid();
+    let expired = matches!(m, license::LicenseMode::Expired(_));
+    let info = m.info();
     serde_json::json!({
-        "licensed": info.is_some(),
+        "licensed": licensed,
+        "expired": expired,
         "fingerprint": license::fingerprint(),
-        "code": info.as_ref().map(|i| i.code.clone()).unwrap_or_default(),
-        "licenseId": info.as_ref().map(|i| i.license_id).unwrap_or(0),
-        "maxMajor": info.as_ref().map(|i| i.max_major).unwrap_or(0),
-        "activatedAt": info.as_ref().map(|i| i.activated_at).unwrap_or(0),
+        "code": info.map(|i| i.code.clone()).unwrap_or_default(),
+        "licenseId": info.map(|i| i.license_id).unwrap_or(0),
+        "maxMajor": info.map(|i| i.max_major).unwrap_or(0),
+        "activatedAt": info.map(|i| i.activated_at).unwrap_or(0),
+        "expiresAt": info.and_then(|i| i.expires_at),
         "admin": license::admin_name(&app),
         "lang": if i18n::is_en() { "en" } else { "zh" },
     })
@@ -1273,6 +1283,7 @@ async fn license_activate(app: AppHandle, code: String) -> Result<serde_json::Va
         "code": info.code,
         "licenseId": info.license_id,
         "maxMajor": info.max_major,
+        "expiresAt": info.expires_at,
     }))
 }
 
@@ -1307,13 +1318,35 @@ async fn admin_create_codes(
     dept: String,
     note: String,
     max_major: u32,
+    valid_days: u32,
 ) -> Result<serde_json::Value, String> {
-    license::admin_create(&app, count, holder, dept, note, max_major).await
+    license::admin_create(&app, count, holder, dept, note, max_major, valid_days).await
 }
 
 #[tauri::command]
 async fn admin_code_action(app: AppHandle, action: String, id: u64) -> Result<(), String> {
     license::admin_action(&app, action, id).await
+}
+
+#[tauri::command]
+async fn admin_set_validity(
+    app: AppHandle,
+    id: u64,
+    valid_days: u32,
+) -> Result<serde_json::Value, String> {
+    license::admin_set_validity(&app, id, valid_days).await
+}
+
+#[tauri::command]
+async fn admin_update_code(
+    app: AppHandle,
+    id: u64,
+    holder: String,
+    dept: String,
+    note: String,
+    max_major: u32,
+) -> Result<serde_json::Value, String> {
+    license::admin_update(&app, id, holder, dept, note, max_major).await
 }
 
 // ============== 文档工具（悬浮球内联） ==============
@@ -1530,7 +1563,7 @@ fn is_tool_menu_item(id: &str) -> bool {
 fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
     // 所有工具入口的唯一闸门：未激活一律拦下并提示激活
     if !license::is_licensed(&app.state::<license::LicenseState>()) {
-        license::notify_unlicensed(app);
+        license::notify_blocked(app);
         return true;
     }
     match id {
@@ -1623,7 +1656,7 @@ fn remember_tool(app: &AppHandle, id: &str) {
 fn open_last_tool(app: AppHandle) -> bool {
     // 未激活：左键点球也应该直接出「输入激活码」气泡（新装机器还没有 last_tool 记录）
     if !license::is_licensed(&app.state::<license::LicenseState>()) {
-        license::notify_unlicensed(&app);
+        license::notify_blocked(&app);
         return true;
     }
     let id = app.state::<AppState>().config.lock().unwrap().last_tool.clone();
@@ -2016,7 +2049,7 @@ fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
 fn context_menu_model(app: AppHandle, state: State<AppState>) -> ContextMenu {
     // 未激活时右键球不弹菜单，只出「请输入激活码」提示
     if !license::is_licensed(&app.state::<license::LicenseState>()) {
-        license::notify_unlicensed(&app);
+        license::notify_blocked(&app);
         return ContextMenu {
             licensed: false,
             items: Vec::new(),
@@ -2057,7 +2090,7 @@ fn dispatch_menu_id(app: &AppHandle, id: &str) {
                 // 不再开授权窗口：直接在悬浮球边弹气泡输入账号密码，样式与其它气泡一致
                 license::prompt_admin_login(app);
             } else {
-                license::notify_unlicensed(app);
+                license::notify_blocked(app);
             }
         }
         "admincodes" => {
@@ -2068,12 +2101,12 @@ fn dispatch_menu_id(app: &AppHandle, id: &str) {
                 ADMIN_LOGIN_THEN_CODES.store(true, std::sync::atomic::Ordering::SeqCst);
                 license::prompt_admin_login(app);
             } else {
-                license::notify_unlicensed(app);
+                license::notify_blocked(app);
             }
         }
         "note" => {
             if !license::is_licensed(&app.state::<license::LicenseState>()) {
-                license::notify_unlicensed(app);
+                license::notify_blocked(app);
                 return;
             }
             let app_owned = app.to_owned();
@@ -2360,9 +2393,13 @@ pub fn run() {
             .cloned()
             .unwrap_or_else(|| license::DEFAULT_API_BASE.to_string());
         match tauri::async_runtime::block_on(license::checkin_at(&base)) {
-            Ok(license::CheckResult::Valid) => {
+            Ok(license::CheckResult::Valid { .. }) => {
                 println!("OK 复核通过");
                 std::process::exit(0);
+            }
+            Ok(license::CheckResult::Expired(reason)) => {
+                println!("EXPIRED {}", reason);
+                std::process::exit(4);
             }
             Ok(license::CheckResult::Invalid(reason)) => {
                 eprintln!("INVALID {}", reason);
@@ -2627,6 +2664,8 @@ pub fn run() {
             admin_codes,
             admin_create_codes,
             admin_code_action,
+            admin_set_validity,
+            admin_update_code,
             clipboard_read,
             docs::docs_pick_files,
             docs::docs_stage,

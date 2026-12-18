@@ -716,8 +716,33 @@
 
     .pet-list {
       display: flex;
-      flex-wrap: wrap;
+      flex-direction: column;
       gap: 10px;
+      /* 一屏最多完整显示 3 行（3×73 + 2×10 + 上下各 3 的选中描边留白），超出在列表内滚动 */
+      max-height: 245px;
+      margin: -3px;
+      padding: 3px;
+      overflow-x: hidden;
+      overflow-y: auto;
+      overscroll-behavior: contain;
+      scrollbar-gutter: stable;
+    }
+
+    .pet-list::-webkit-scrollbar {
+      width: 6px;
+    }
+
+    .pet-list::-webkit-scrollbar-thumb {
+      background: #d5d5d5;
+      border-radius: 3px;
+    }
+
+    .pet-list::-webkit-scrollbar-thumb:hover {
+      background: #bcbcbc;
+    }
+
+    .pet-list::-webkit-scrollbar-track {
+      background: transparent;
     }
 
     .pet-card {
@@ -725,7 +750,9 @@
       display: flex;
       align-items: center;
       gap: 10px;
-      flex: 1 1 180px;
+      flex: none;
+      width: 100%;
+      height: 73px;
       min-width: 0;
       padding: 8px 12px 8px 8px;
       border: 1.5px solid var(--line);
@@ -768,7 +795,9 @@
     }
 
     .pet-meta {
+      flex: 1;
       min-width: 0;
+      padding-right: 24px;
       display: flex;
       flex-direction: column;
       gap: 2px;
@@ -787,12 +816,18 @@
       font-size: 10.5px;
       color: var(--ink-3);
       line-height: 1.4;
+      /* 最多两行，保证每行卡片高度一致，不会因语言文案变长把 4 行撑破 */
+      display: -webkit-box;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+      overflow: hidden;
     }
 
     .pet-check {
       position: absolute;
-      top: 8px;
-      right: 8px;
+      top: 50%;
+      right: 12px;
+      transform: translateY(-50%);
       width: 16px;
       height: 16px;
       border-radius: 50%;
@@ -1078,6 +1113,20 @@
         const prev = p.getAttribute('style') || '';
         p.style.cssText = 'display:block;position:absolute;top:0;left:0;width:100%;visibility:hidden';
         if (p.offsetHeight > max) max = p.offsetHeight;
+        // 外观页有悬浮球 / 宠物两套卡片，高度不同：两套都量一遍取最高值，
+        // 这样切换主体样式时窗口高度不会跟着跳。
+        if (p.dataset.pane === 'look') {
+          const ballHidden = ballLookCard.hidden;
+          const petHidden = petLookCard.hidden;
+          ballLookCard.hidden = false;
+          petLookCard.hidden = true;
+          if (p.offsetHeight > max) max = p.offsetHeight;
+          ballLookCard.hidden = true;
+          petLookCard.hidden = false;
+          if (p.offsetHeight > max) max = p.offsetHeight;
+          ballLookCard.hidden = ballHidden;
+          petLookCard.hidden = petHidden;
+        }
         p.style.cssText = prev;
       });
       if (max > 0) panesBox.style.height = max + 'px';
@@ -1209,12 +1258,15 @@
     let ballEyeColor = '';
     let ballSize = BALL_DEF_SIZE;
 
-    let state = { lang: 'zh', close: 'tray', petStyle: 'ball', petId: 'cat' };
+    let state = { lang: 'zh', close: 'tray', petStyle: 'ball', petId: 'lihua' };
 
-    // 可选宠物（照片里的狸花猫 / 白色比熊）
+    // 可选宠物（狸花猫 / 白色比熊 / 年轻简州猫 / 黑白奶牛猫 / 年轻橘白猫）
     const PETS = [
-      { id: 'cat', thumb: 'pets/cat/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
-      { id: 'bichon', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' }
+      { id: 'lihua', thumb: 'pets/lihua/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
+      { id: 'bichon', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' },
+      { id: 'jianzhou', thumb: 'pets/jianzhou/rest.webp', nameKey: 'set.petJianzhouName', descKey: 'set.petJianzhouDesc' },
+      { id: 'cowcat', thumb: 'pets/cowcat/rest.webp', nameKey: 'set.petCowcatName', descKey: 'set.petCowcatDesc' },
+      { id: 'orangecat', thumb: 'pets/orangecat/rest.webp', nameKey: 'set.petOrangecatName', descKey: 'set.petOrangecatDesc' }
     ];
 
     function buildPets() {
@@ -1654,7 +1706,8 @@
       state.lang = cfg.lang === 'en' ? 'en' : 'zh';
       state.close = cfg.closeToTray ? 'tray' : 'quit';
       state.petStyle = cfg.petStyle === 'pet' ? 'pet' : 'ball';
-      state.petId = PETS.some((p) => p.id === cfg.petId) ? cfg.petId : 'cat';
+      const pid = cfg.petId === 'cat' ? 'lihua' : cfg.petId; // 兼容旧配置的狸花猫 id
+      state.petId = PETS.some((p) => p.id === pid) ? pid : 'lihua';
       ballColor = /^#[0-9a-f]{6}$/i.test(cfg.ballColor || '') ? cfg.ballColor.toUpperCase() : BALL_DEF_COLOR;
       // 眼睛颜色：合法即用，否则回落到「自动」
       ballEyeColor = /^#[0-9a-f]{6}$/i.test(cfg.ballEyeColor || '') ? cfg.ballEyeColor.toUpperCase() : '';

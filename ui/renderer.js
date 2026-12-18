@@ -73,7 +73,7 @@ const ball = EmotionBall.create('#eb-render', {
 // 素材约定：ui/pets/<id>/ 下，1024×1024 统一画布、脚底锚点居中底对齐；
 // 动作视频是带 alpha 通道的 VP9 WebM（体积小、WebView2 硬解），静帧 rest.png 兜底。
 const PET_DISPLAY_SIZE = 160; // 宠物在桌面上的显示边长（CSS px），与球径设置无关
-const PET_IDS = ['cat', 'bichon'];
+const PET_IDS = ['lihua', 'bichon', 'jianzhou', 'cowcat', 'orangecat'];
 // 每个动作由 1~N 段片段顺序组成：[文件名, 是否循环]
 // - 循环片段用「正放+倒放」重编码（key_video.py --pingpong），首尾严格无缝；
 // - 非循环片段播完自动进下一段；链的末尾播完自动回 idle；
@@ -83,7 +83,7 @@ const PET_ACTIONS = {
   greet: { clips: [['greet.webm', false]] },                           // 点击：抬爪打招呼
   happy: { clips: [['happy.webm', false]] },                           // 开心（复制成功）
   sad:   { clips: [['sad.webm', false]] },                             // 失落（复制失败）
-  angry: { clips: [['angry.webm', true]] },                            // 生气（连点三下，循环）
+  angry: { clips: [['angry.webm', false]] },                           // 生气（连点三下，播一遍）
   yawn:  { clips: [['yawn.webm', false]] },                            // 困（闲置 1'50"）
   work:  { clips: [['work.webm', true]] },                             // 专注干活（进度环显示时，循环）
   // 睡觉：先播一次「坐下→趴下蜷成团」进入过渡，再切无缝循环的蜷睡（身体不动、尾巴偶尔一甩）
@@ -101,7 +101,7 @@ const EMOTION_TO_PET = {
   '21': 'angry'  // 生气
 };
 let petStyle = 'ball';
-let petId = 'cat';
+let petId = 'lihua';
 let petEnabled = false;
 let activePetId = '';
 let petWorking = false;
@@ -208,6 +208,8 @@ const PetPlayer = {
     // 例外：一次性动作播到一半，队列里又排着别的动作，说明这是新的一次请求（如上一只 happy 还没播完
     // 又完成了一个任务），要排到队尾接着播，不能丢
     if (key === this.action) {
+      // greet 只由单击序列触发一次：即使队列里已有别的动作，也不重复排第二次打招呼
+      if (key === 'greet') return;
       const clips = PET_ACTIONS[key].clips;
       const oneShot = !clips[clips.length - 1][1];
       if (!oneShot || !this.queue.length) return;
@@ -595,7 +597,10 @@ function applyBallAppearance(cfg) {
 
   // 主体样式：悬浮球 / 宠物（旧配置没有该字段时保持悬浮球）
   if (cfg.petStyle !== undefined) petStyle = cfg.petStyle === 'pet' ? 'pet' : 'ball';
-  if (cfg.petId !== undefined) petId = PET_IDS.indexOf(cfg.petId) >= 0 ? cfg.petId : 'cat';
+  if (cfg.petId !== undefined) {
+    const want = cfg.petId === 'cat' ? 'lihua' : cfg.petId; // 兼容旧配置的狸花猫 id
+    petId = PET_IDS.indexOf(want) >= 0 ? want : 'lihua';
+  }
 
   ballSize = normalizeBallSize(cfg.ballSize != null ? cfg.ballSize : ballSize);
 
@@ -982,17 +987,26 @@ document.addEventListener('mouseup', (e) => {
       wakeUp();
       // 点击自旋一圈：引擎达速后甩出一圈彩带（进行中的自旋不可打断，重复点击自动忽略）
       ball.spin(1);
-      // 宠物样式：单击抬爪打招呼（睡眠刚被唤醒时先播「困」动作，不打断；走队列，不打断正在播的动作）
-      if (petStyle === 'pet' && petEnabled && !waking) PetPlayer.play('greet');
-      // 连续点击计数：快速点击三下触发生气表情
+      // 连续点击计数：先判断连击，再决定是否触发单击动作
       clickCount++;
       clearTimeout(clickTimer);
       clickTimer = setTimeout(() => { clickCount = 0; }, CLICK_WINDOW);
       resetIdleTimer();
       if (clickCount >= 3) {
+        // 连点三下：取消还没播的打招呼，立即强制切到生气（清空队列，避免先打招呼再生气）
         clickCount = 0;
-        showMood('21'); // 生气
+        clearTimeout(clickTimer);
+        clearTimeout(greetTimer);
+        showMood('21', false, undefined, { restart: true });
         return;
+      }
+      // 宠物样式：单击延迟一小段时间再打招呼，给三连击留出取消的窗口（睡眠刚被唤醒时不打断 wake 链）
+      if (clickCount === 1 && petStyle === 'pet' && petEnabled && !waking) {
+        clearTimeout(greetTimer);
+        greetTimer = setTimeout(() => {
+          greetTimer = null;
+          if (petStyle === 'pet' && petEnabled && !waking) PetPlayer.play('greet');
+        }, CLICK_GREET_DELAY);
       }
       // 左键点球：打开上次右键菜单里用过的工具（文档复制 / 文档工具）。
       // 还没用过任何工具时保持原行为——把已展开的气泡收起。
@@ -1499,7 +1513,9 @@ let eyeTimer = null;
 // 连续点击三下触发：生气
 let clickCount = 0;
 let clickTimer = null;
-const CLICK_WINDOW = 800; // 连续点击判定窗口 ms
+let greetTimer = null;
+const CLICK_WINDOW = 800; // 连续点击判定窗口 ms（相邻两次点击间隔）
+const CLICK_GREET_DELAY = 180; // 单击打招呼延迟：三连击在窗口内可取消，不先闪一下 greet
 
 function randomOf(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
 
@@ -1551,7 +1567,7 @@ function clearMood() {
   syncPetIdle();
 }
 
-function showMood(id, persistent = false, duration) {
+function showMood(id, persistent = false, duration, petOpts) {
   // 不经过 clearMood 回落：避免宠物先闪回待机再切到目标动作
   clearTimeout(moodTimer);
   ball.setEmotion(IDLE_EMOTION);
@@ -1563,7 +1579,7 @@ function showMood(id, persistent = false, duration) {
   // waking 期间由 wakeUp 自己播「醒来」链，这里不覆盖
   if (petStyle === 'pet' && petEnabled && !waking) {
     const act = EMOTION_TO_PET[id];
-    if (act) PetPlayer.play(act);
+    if (act) PetPlayer.play(act, petOpts);
   }
   if (persistent) return; // 持续表情（睡觉）不自动退出，等待点击唤醒
   moodTimer = setTimeout(clearMood, duration || MOOD_DURATION[id] || 2000);

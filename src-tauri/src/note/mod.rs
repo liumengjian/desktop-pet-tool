@@ -202,7 +202,7 @@ fn desktop_bounds() -> (i32, i32, i32, i32) {
 pub fn enter_snip(app: &AppHandle) {
     // 未激活：快捷键/右键都进不了截图便签
     if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
-        crate::license::notify_unlicensed(app);
+        crate::license::notify_blocked(app);
         return;
     }
     let state = app.state::<NoteState>();

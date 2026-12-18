@@ -275,15 +275,30 @@ body {
 
 .status.unused { background: #eef7f2; color: var(--ok); }
 .status.used { background: #f0f0f0; color: #666; }
+.status.expired { background: #fff4e5; color: var(--warn); }
 .status.revoked { background: #fdeeee; color: var(--bad); }
+
+/* 设置有效期弹层里的当前状态说明：多行时不要挤在一起 */
+#valid-info {
+  margin-top: -4px;
+  white-space: pre-line;
+}
+
+#valid-msg { min-height: 0; }
+#valid-msg:empty { display: none; }
 
 /* 操作列：正常 td（表格语义不能丢，否则行高和分隔线会错位），
    里面再放一个 inline-flex 的按钮组，统一右对齐 */
 .op-cell {
   text-align: right;
   white-space: nowrap;
-  min-width: 116px;
+  min-width: 232px;
 }
+
+/* 两个浮层里的提示/消息：空时不占高度 */
+#valid-msg, #edit-msg { min-height: 0; }
+#valid-msg:empty, #edit-msg:empty { display: none; }
+#valid-info, #edit-info { margin-top: -4px; }
 
 .op {
   display: inline-flex;

@@ -4,10 +4,16 @@
 //! 用 Ed25519 私钥签一份许可证 → 客户端只用内置公钥验签 + 比对本机指纹 → 落盘。
 //! 之后全程离线：启动只读本地许可证，不再联网。
 //!
+//! 订阅制：许可证 payload 里的 `ea` 是到期时间（unix 秒，null = 永久），由服务端签名；
+//! 到期判定走 `clock::trusted_now`（系统时间与本地单调高水位的较大者），
+//! 所以断网、改系统时间都绕不过到期。授权状态分三态：有效 / 已到期 / 未激活。
+//!
 //! 安全边界说明：
 //! - 许可证被拷到别的机器 → payload 里的 fp 与本机指纹不符 → 拒绝。
 //! - 安装目录整体被拷走 → 许可证不在安装目录（在 ProgramData），新机器无授权。
 //! - 激活码被转发 → 后端已记录绑定指纹，换机器激活返回 code_used。
+
+mod clock;
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use ed25519_dalek::{Signature, VerifyingKey};
@@ -34,6 +40,31 @@ pub struct LicInfo {
     pub fp: String,
     pub max_major: u32,
     pub activated_at: i64,
+    /// 到期时间（unix 秒）；None = 永久
+    pub expires_at: Option<i64>,
+    /// 本次许可证签发时的服务器时间（payload iat；老许可证没有该字段时退回 activated_at）
+    pub issued_at: i64,
+}
+
+/// 授权三态：未激活 / 有效 / 已到期（已到期时仍保留许可证信息，用于展示与续期）
+#[derive(Clone, Debug, Default)]
+pub enum LicenseMode {
+    #[default]
+    Missing,
+    Valid(LicInfo),
+    Expired(LicInfo),
+}
+
+impl LicenseMode {
+    pub fn info(&self) -> Option<&LicInfo> {
+        match self {
+            LicenseMode::Missing => None,
+            LicenseMode::Valid(i) | LicenseMode::Expired(i) => Some(i),
+        }
+    }
+    pub fn is_valid(&self) -> bool {
+        matches!(self, LicenseMode::Valid(_))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -46,8 +77,8 @@ pub struct AdminSession {
 pub struct LicenseState {
     /// 是否已经从磁盘读过一次
     checked: AtomicBool,
-    /// 已授权的许可证信息
-    lic: Mutex<Option<LicInfo>>,
+    /// 授权状态（三态）
+    mode: Mutex<LicenseMode>,
     /// 管理员会话（只在内存里，重启即失效）
     admin: Mutex<Option<AdminSession>>,
     /// 有一条「未激活」提示还没被前端取走（前端就绪后主动来取，避免事件发早了丢掉）
@@ -82,6 +113,7 @@ fn sync_gate(on: bool) {
 }
 
 /// 功能命令的第一行：未授权直接返回错误，并顺手把激活气泡弹出来。
+/// 已到期与未激活都拦，只是错误文案不同。
 pub fn gate() -> Result<(), String> {
     if GATE_OPEN.load(Ordering::SeqCst) {
         return Ok(());
@@ -95,10 +127,23 @@ pub fn gate() -> Result<(), String> {
             .is_ok()
     {
         if let Some(app) = GATE_APP.get() {
-            notify_unlicensed(app);
+            notify_blocked(app);
         }
     }
-    Err("未激活：请先在悬浮球旁边输入激活码".to_string())
+    Err(gate_error_message())
+}
+
+fn gate_error_message() -> String {
+    if let Some(app) = GATE_APP.get() {
+        let st = app.state::<LicenseState>();
+        if let LicenseMode::Expired(info) = mode(&st) {
+            return expired_reason(&info);
+        }
+    }
+    crate::i18n::t(
+        "未激活：请先在悬浮球旁边输入激活码",
+        "Not activated: enter an activation code first",
+    )
 }
 
 // ------------------------------------------------------------------
@@ -250,7 +295,8 @@ fn store_path() -> PathBuf {
     dir.join("license.dat")
 }
 
-fn verify_token(token: &str, expect_fp: &str) -> Result<LicInfo, String> {
+/// 验签 + 指纹 + 大版本（不含过期判断）。返回的 LicInfo 带 ea / iat。
+fn verify_claims(token: &str, expect_fp: &str) -> Result<LicInfo, String> {
     let body = token
         .strip_prefix("DPT1.")
         .ok_or_else(|| "许可证格式不正确".to_string())?;
@@ -300,50 +346,114 @@ fn verify_token(token: &str, expect_fp: &str) -> Result<LicInfo, String> {
         return Err(format!("当前版本已超出许可证范围（{} 版）", max_major));
     }
 
-    // ea 为 null 表示永久；有时间戳则校验是否过期
-    if let Some(ea) = v["ea"].as_i64() {
-        if now_sec() > ea {
-            return Err("许可证已过期".to_string());
-        }
-    }
+    let activated_at = v["ia"].as_i64().unwrap_or(0);
+    // iat = 本次签发时的服务器时间；老许可证没有该字段时退回首次激活时间
+    let issued_at = v["iat"].as_i64().unwrap_or(activated_at).max(0);
 
     Ok(LicInfo {
         code: v["code"].as_str().unwrap_or_default().to_string(),
         license_id: v["lid"].as_u64().unwrap_or(0),
         fp: fp.to_string(),
         max_major,
-        activated_at: v["ia"].as_i64().unwrap_or(0),
+        activated_at,
+        expires_at: v["ea"].as_i64(),
+        issued_at,
     })
 }
 
-fn load_from_disk() -> Option<LicInfo> {
-    let text = std::fs::read_to_string(store_path()).ok()?;
-    verify_token(text.trim(), &fingerprint()).ok()
+/// 过一遍绑定校验后按可信时间分类：有效 or 已到期。
+fn classify(info: LicInfo) -> LicenseMode {
+    if let Some(ea) = info.expires_at {
+        if clock::trusted_now(&info.fp) >= ea {
+            return LicenseMode::Expired(info);
+        }
+    }
+    LicenseMode::Valid(info)
 }
 
-/// 读取当前授权状态（首次调用会读盘，之后走缓存）
-pub fn current(state: &LicenseState) -> Option<LicInfo> {
+/// 读盘并校验（不看是否到期），给复核/命令行用
+fn load_any_from_disk() -> Option<LicInfo> {
+    let text = std::fs::read_to_string(store_path()).ok()?;
+    verify_claims(text.trim(), &fingerprint()).ok()
+}
+
+fn load_from_disk() -> LicenseMode {
+    match load_any_from_disk() {
+        Some(info) => classify(info),
+        None => LicenseMode::Missing,
+    }
+}
+
+/// 读取当前授权状态（首次调用会读盘，之后走缓存）：未激活 / 有效 / 已到期
+pub fn mode(state: &LicenseState) -> LicenseMode {
     if !state.checked.load(Ordering::Relaxed) {
-        let on_disk = load_from_disk();
+        let m = load_from_disk();
         // 命令层闸门跟着一起收敛：读盘结果才是「本机是否已授权」的唯一答案
-        sync_gate(on_disk.is_some());
-        *state.lic.lock().unwrap() = on_disk;
+        sync_gate(m.is_valid());
+        *state.mode.lock().unwrap() = m;
         state.checked.store(true, Ordering::Relaxed);
     }
-    state.lic.lock().unwrap().clone()
+    state.mode.lock().unwrap().clone()
+}
+
+/// 当前有效的许可证（已到期/未激活都返回 None）
+pub fn current(state: &LicenseState) -> Option<LicInfo> {
+    match mode(state) {
+        LicenseMode::Valid(info) => Some(info),
+        _ => None,
+    }
 }
 
 pub fn is_licensed(state: &LicenseState) -> bool {
-    current(state).is_some()
+    mode(state).is_valid()
 }
 
-fn set_lic(app: &AppHandle, info: Option<LicInfo>) {
-    // 激活成功 / 复核判定失效，都要立刻同步命令层闸门
-    sync_gate(info.is_some());
+fn set_mode(app: &AppHandle, m: LicenseMode) {
+    // 激活成功 / 复核失效 / 到期，都要立刻同步命令层闸门
+    sync_gate(m.is_valid());
     let state = app.state::<LicenseState>();
-    *state.lic.lock().unwrap() = info;
+    *state.mode.lock().unwrap() = m;
     state.checked.store(true, Ordering::Relaxed);
     let _ = app.emit("license-changed", ());
+}
+
+/// 到期提示文案（带本地到期日期）
+pub fn expired_reason(info: &LicInfo) -> String {
+    let date = info
+        .expires_at
+        .map(fmt_date_local)
+        .unwrap_or_else(|| "-".to_string());
+    if crate::i18n::is_en() {
+        format!("License expired on {} — please contact the admin to renew", date)
+    } else {
+        format!("许可证已到期（{}），请联系管理员续费", date)
+    }
+}
+
+/// unix 秒 → 本地日期 YYYY-MM-DD（东八区，仅用于提示文案）
+fn fmt_date_local(ts: i64) -> String {
+    let z = (ts + 8 * 3600).div_euclid(86_400) + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{:04}-{:02}-{:02}", y, m, d)
+}
+
+#[cfg(test)]
+fn verify_token(token: &str, expect_fp: &str) -> Result<LicInfo, String> {
+    let info = verify_claims(token, expect_fp)?;
+    if let Some(ea) = info.expires_at {
+        if now_sec() >= ea {
+            return Err("许可证已过期".to_string());
+        }
+    }
+    Ok(info)
 }
 
 // ------------------------------------------------------------------
@@ -417,6 +527,14 @@ pub fn notify_unlicensed(app: &AppHandle) {
     notify_unlicensed_msg(app, "");
 }
 
+/// 按当前三态弹对应的拦截提示：已到期提示续费，其余按未激活提示输入激活码
+pub fn notify_blocked(app: &AppHandle) {
+    match mode(&app.state::<LicenseState>()) {
+        LicenseMode::Expired(info) => notify_unlicensed_msg(app, &expired_reason(&info)),
+        _ => notify_unlicensed(app),
+    }
+}
+
 /// 同上，但带一句原因：每日复核发现激活码被作废/解绑时，直接告诉用户为什么回到这一步。
 pub fn notify_unlicensed_msg(app: &AppHandle, reason: &str) {
     // 直接在球旁边展开「输入激活码」的气泡框（就是文档复制那个输入气泡），不弹任何窗口。
@@ -462,7 +580,7 @@ pub fn take_pending_prompt(app: &AppHandle) -> Option<String> {
 pub async fn activate(app: &AppHandle, code: String) -> Result<LicInfo, String> {
     let base = api_base(app);
     let info = activate_at(&base, &code).await?;
-    set_lic(app, Some(info.clone()));
+    set_mode(app, LicenseMode::Valid(info.clone()));
     Ok(info)
 }
 
@@ -491,7 +609,17 @@ pub async fn activate_at(base: &str, code: &str) -> Result<LicInfo, String> {
         return Err(err_of(&v));
     }
     let token = v["token"].as_str().ok_or_else(|| "服务器未返回许可证".to_string())?;
-    let info = verify_token(token, &fp)?;
+    let info = verify_claims(token, &fp)?;
+
+    // 先用服务器时间锚定本地高水位，再做到期兜底判定：
+    // 这样「把系统时间调慢再激活」占不到便宜，续期拿到新许可证也不会被旧的高水位误杀。
+    let server_time = v["serverTime"].as_i64().unwrap_or(0).max(info.issued_at);
+    clock::set_anchor(&fp, server_time);
+    if let Some(ea) = info.expires_at {
+        if clock::trusted_now(&fp) >= ea {
+            return Err(expired_reason(&info));
+        }
+    }
 
     let path = store_path();
     if let Some(dir) = path.parent() {
@@ -506,22 +634,27 @@ pub async fn activate_at(base: &str, code: &str) -> Result<LicInfo, String> {
 #[allow(dead_code)]
 pub fn clear_local(app: &AppHandle) {
     let _ = std::fs::remove_file(store_path());
-    set_lic(app, None);
+    set_mode(app, LicenseMode::Missing);
 }
 
 // ------------------------------------------------------------------
-// 每日静默复核：让「作废 / 解绑」能真正回收已装好的机器
+// 每日静默复核：让「作废 / 解绑 / 续期 / 到期」能真正同步到已装好的机器
 // ------------------------------------------------------------------
 
-/// 复核结论：有效，或「已失效 + 原因」
+/// 复核结论：有效（可带最新许可证）、已到期、或已失效（作废/解绑/换机）
 pub enum CheckResult {
-    Valid,
+    Valid {
+        token: Option<String>,
+        server_time: i64,
+    },
+    Expired(String),
     Invalid(String),
 }
 
 /// 与 UI 无关的复核：读本地许可证 → 问服务端这台机器还有没有资格。命令行自检也走这条。
+/// 已到期的许可证也会带着原激活码去问（管理员续期后能在这里拿到新许可证恢复）。
 pub async fn checkin_at(base: &str) -> Result<CheckResult, String> {
-    let info = load_from_disk().ok_or_else(|| "本机没有可用的许可证".to_string())?;
+    let info = load_any_from_disk().ok_or_else(|| "本机没有可用的许可证".to_string())?;
     let body = json!({
         "code": info.code,
         "fp": fingerprint(),
@@ -530,52 +663,143 @@ pub async fn checkin_at(base: &str) -> Result<CheckResult, String> {
     });
     let v = post_json_at(base, "/api/license/checkin", &body).await?;
     if v["ok"].as_bool() == Some(true) {
-        return Ok(CheckResult::Valid);
+        return Ok(CheckResult::Valid {
+            token: v["token"].as_str().map(|s| s.to_string()),
+            server_time: v["serverTime"].as_i64().unwrap_or(0),
+        });
     }
     let code = v["error"].as_str().unwrap_or_default();
-    if matches!(code, "code_revoked" | "code_unbound" | "code_moved" | "code_not_found") {
-        return Ok(CheckResult::Invalid(err_of(&v)));
+    match code {
+        "code_expired" => Ok(CheckResult::Expired(err_of(&v))),
+        "code_revoked" | "code_unbound" | "code_moved" | "code_not_found" => {
+            Ok(CheckResult::Invalid(err_of(&v)))
+        }
+        // 其它错误（参数问题、服务端 500 等）不动本地许可证，避免误伤
+        _ => Err(err_of(&v)),
     }
-    // 其它错误（参数问题、服务端 500 等）不动本地许可证，避免误伤
-    Err(err_of(&v))
 }
 
-/// 调一次服务端，确认这条码仍然属于这台机器。
+/// 调一次服务端，确认这条码仍然属于这台机器且未到期。
 ///
-/// 只有服务端明确判定失效（已作废 / 已解绑 / 已绑到别的机器 / 码不存在）才清掉本地许可证；
-/// 网络不通、服务停摆一律当作「这次没查到」，本地继续可用，等下一次复核。
+/// - 服务端判定作废 / 解绑 / 换机 / 不存在 → 清掉本地许可证，回到未激活；
+/// - 服务端判定已到期 → 进入「已到期」态（保留本地许可证，用于展示与续期），弹续费提示；
+/// - 服务端返回新许可证（续期/改期后的到期时间）→ 验签、落盘、按新许可证恢复或更新状态；
+/// - 网络不通、服务停摆一律当作「这次没查到」，本地继续按原许可证判定。
 pub async fn checkin(app: &AppHandle) -> Result<(), String> {
-    if current(&app.state::<LicenseState>()).is_none() {
+    let state = app.state::<LicenseState>();
+    let cur = mode(&state);
+    if matches!(cur, LicenseMode::Missing) {
         return Ok(());
     }
+    let was_valid = cur.is_valid();
     match checkin_at(&api_base(app)).await? {
-        CheckResult::Valid => Ok(()),
+        CheckResult::Valid {
+            token,
+            server_time,
+        } => {
+            if let Some(token) = token {
+                let fp = fingerprint();
+                // 服务端返回的许可证先验签，验不过不动本地
+                let info = verify_claims(&token, &fp)?;
+                let anchor = server_time.max(info.issued_at);
+                clock::set_anchor(&fp, anchor);
+                let path = store_path();
+                if let Some(dir) = path.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                std::fs::write(&path, &token).map_err(|e| format!("许可证写入失败: {}", e))?;
+                let m = classify(info.clone());
+                let now_expired = matches!(m, LicenseMode::Expired(_));
+                set_mode(app, m);
+                if now_expired && was_valid {
+                    notify_unlicensed_msg(app, &expired_reason(&info));
+                }
+            } else if let Some(info) = cur.info() {
+                // 老服务端未返回新许可证：只用服务器时间推进高水位
+                let anchor = server_time.max(info.issued_at);
+                if anchor > 0 {
+                    clock::set_anchor(&info.fp, anchor);
+                }
+            }
+            Ok(())
+        }
+        CheckResult::Expired(msg) => {
+            if let LicenseMode::Valid(info) = cur {
+                set_mode(app, LicenseMode::Expired(info.clone()));
+                let reason = if msg.is_empty() {
+                    expired_reason(&info)
+                } else {
+                    msg
+                };
+                notify_unlicensed_msg(app, &reason);
+            }
+            Ok(())
+        }
         CheckResult::Invalid(reason) => {
-            // 回到「未激活」：删掉本机许可证 → 菜单/托盘只剩「退出」→ 球边弹出激活气泡并说明原因
+            // 回到「未激活」：删掉本机许可证 → 菜单/托盘只剩「退出」→ 球边弹出气泡并说明原因
             let _ = std::fs::remove_file(store_path());
-            set_lic(app, None);
+            set_mode(app, LicenseMode::Missing);
             notify_unlicensed_msg(app, &reason);
             Err(reason)
         }
     }
 }
 
-/// 每天本地 0 点复核一次；启动 10 秒后再补一次（机器半夜关机也能在下次打开时收敛）。
+/// 后台巡检线程：每 30 秒本地检查一次是否到期（断网也生效），
+/// 启动 10 秒后与每天本地 0 点各做一次在线复核。
 pub fn start_watch(app: AppHandle) {
     std::thread::spawn(move || {
         std::thread::sleep(Duration::from_secs(10));
+        // 启动时如果本地许可证已到期，先把「已到期，请联系续费」的提示弹出来
+        if let LicenseMode::Expired(info) = mode(&app.state::<LicenseState>()) {
+            notify_unlicensed_msg(&app, &expired_reason(&info));
+        }
         run_check(&app);
+        // 用单调时钟（Instant）兜底 24 小时复核间隔：系统时钟被回拨时也不会把复核拖没
+        let mut last_check = std::time::Instant::now();
+        let mut next_check = now_sec() + secs_to_midnight() as i64;
         loop {
-            // 睡到下一个本地 0 点；系统时钟被改动、休眠唤醒偏晚都无所谓，下一轮自然纠偏
-            let wait = secs_to_midnight().clamp(30, 86_400);
-            std::thread::sleep(Duration::from_secs(wait));
-            run_check(&app);
+            std::thread::sleep(Duration::from_secs(30));
+            expire_tick(&app);
+            let now = now_sec();
+            // 跨 0 点，或距上次复核已满 24 小时
+            if now >= next_check || last_check.elapsed() >= Duration::from_secs(86_400) {
+                last_check = std::time::Instant::now();
+                next_check = now + secs_to_midnight() as i64;
+                run_check(&app);
+            }
         }
     });
 }
 
+/// 本地到期看门狗：到了到期时间立刻切「已到期」，关闸、置灰菜单、弹续费提示。
+/// 全程只用本地签名许可证 + 可信时间，不依赖网络。
+fn expire_tick(app: &AppHandle) {
+    let state = app.state::<LicenseState>();
+    match mode(&state) {
+        LicenseMode::Valid(info) => {
+            let t = clock::trusted_now(&info.fp);
+            if let Some(ea) = info.expires_at {
+                if t >= ea {
+                    set_mode(app, LicenseMode::Expired(info.clone()));
+                    if let Some(tray) = app.state::<crate::AppState>().tray.lock().unwrap().as_ref() {
+                        let _ = tray.set_visible(true);
+                    }
+                    notify_unlicensed_msg(app, &expired_reason(&info));
+                }
+            }
+        }
+        LicenseMode::Expired(info) => {
+            // 已到期也继续推进高水位：防止回拨时钟后再回到「未到期」
+            let _ = clock::trusted_now(&info.fp);
+        }
+        LicenseMode::Missing => {}
+    }
+}
+
 fn run_check(app: &AppHandle) {
-    if !is_licensed(&app.state::<LicenseState>()) {
+    // 有效或已到期都去复核：到期后管理员续期，下一次复核就能拿到新许可证恢复
+    if matches!(mode(&app.state::<LicenseState>()), LicenseMode::Missing) {
         return;
     }
     let app = app.clone();
@@ -679,11 +903,54 @@ pub async fn admin_create(
     dept: String,
     note: String,
     max_major: u32,
+    valid_days: u32,
 ) -> Result<Value, String> {
     let v = admin_call(
         app,
         "/api/admin/codes/create",
-        json!({ "count": count, "holder": holder, "dept": dept, "note": note, "maxMajor": max_major }),
+        json!({
+            "count": count, "holder": holder, "dept": dept, "note": note,
+            "maxMajor": max_major, "validDays": valid_days
+        }),
+    )
+    .await?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(err_of(&v));
+    }
+    Ok(v)
+}
+
+/// 续有效期（唯一能改有效期的入口；未到期叠加，已到期从现在起算）
+pub async fn admin_set_validity(
+    app: &AppHandle,
+    id: u64,
+    valid_days: u32,
+) -> Result<Value, String> {
+    let v = admin_call(
+        app,
+        "/api/admin/codes/set-validity",
+        json!({ "id": id, "validDays": valid_days }),
+    )
+    .await?;
+    if v["ok"].as_bool() != Some(true) {
+        return Err(err_of(&v));
+    }
+    Ok(v)
+}
+
+/// 修改已创建激活码的信息（使用人 / 部门 / 备注 / 可用大版本），不碰有效期
+pub async fn admin_update(
+    app: &AppHandle,
+    id: u64,
+    holder: String,
+    dept: String,
+    note: String,
+    max_major: u32,
+) -> Result<Value, String> {
+    let v = admin_call(
+        app,
+        "/api/admin/codes/update",
+        json!({ "id": id, "holder": holder, "dept": dept, "note": note, "maxMajor": max_major }),
     )
     .await?;
     if v["ok"].as_bool() != Some(true) {
@@ -732,5 +999,12 @@ mod tests {
         chars[idx] = if chars[idx] == 'A' { 'B' } else { 'A' };
         let bad: String = chars.into_iter().collect();
         assert!(super::verify_token(&bad, "rusttest00000001").is_err());
+    }
+
+    #[test]
+    fn formats_expiry_date_in_utc8() {
+        // 2026-12-18 00:00:00 +08:00
+        assert_eq!(super::fmt_date_local(1_797_523_200), "2026-12-18");
+        assert_eq!(super::fmt_date_local(1_797_523_199), "2026-12-17");
     }
 }

@@ -59,6 +59,7 @@
         <option value="">全部</option>
         <option value="unused">未使用</option>
         <option value="used">已使用</option>
+        <option value="expired">已到期</option>
         <option value="revoked">已作废</option>
       </select>
       <button class="btn ghost sm" id="btn-refresh" type="button">刷新</button>
@@ -79,6 +80,7 @@
               <th id="th-lan">内网 IP</th>
               <th id="th-host">主机名</th>
               <th id="th-time">激活时间</th>
+              <th id="th-expiry">到期时间</th>
               <th id="th-op" class="op-col">操作</th>
             </tr>
           </thead>
@@ -106,6 +108,14 @@
         <label class="field"><span id="t-holder">使用人</span><input class="input" id="n-holder" type="text" /></label>
         <label class="field"><span id="t-dept">部门</span><input class="input" id="n-dept" type="text" /></label>
         <label class="field"><span id="t-major">可用大版本</span><input class="input" id="n-major" type="number" min="1" max="99" value="1" /></label>
+        <label class="field span2"><span id="t-valid-days">有效期</span>
+          <select class="input" id="n-valid">
+            <option value="30">30 天</option>
+            <option value="90">90 天</option>
+            <option value="365">365 天</option>
+            <option value="0">永久</option>
+          </select>
+        </label>
         <label class="field span2"><span id="t-note">备注</span><input class="input" id="n-note" type="text" /></label>
       </div>
       <div class="tip" id="t-major-tip"></div>
@@ -115,6 +125,48 @@
         <button class="btn primary sm" id="btn-new-create" type="button">生成</button>
       </div>
       <div class="codes-out hidden" id="new-out"></div>
+    </div>
+
+    <!-- 续有效期 -->
+    <div class="mask hidden" id="valid-mask"></div>
+    <div class="sheet hidden" id="valid-sheet">
+      <strong class="sheet-title" id="t-valid-title">续有效期</strong>
+      <div class="tip" id="valid-info"></div>
+      <div class="sheet-grid">
+        <label class="field span2"><span id="t-valid-days2">续期时长</span>
+          <select class="input" id="v-valid">
+            <option value="30">30 天</option>
+            <option value="90">90 天</option>
+            <option value="365">365 天</option>
+            <option value="0">永久</option>
+          </select>
+        </label>
+      </div>
+      <div class="tip" id="t-valid-hint"></div>
+      <div class="msg" id="valid-msg"></div>
+      <div class="sheet-actions">
+        <button class="btn ghost sm" id="btn-valid-cancel" type="button">取消</button>
+        <button class="btn primary sm" id="btn-valid-ok" type="button">确定</button>
+      </div>
+    </div>
+
+    <!-- 修改激活码信息（不含有效期） -->
+    <div class="mask hidden" id="edit-mask"></div>
+    <div class="sheet hidden" id="edit-sheet">
+      <strong class="sheet-title" id="t-edit-title">修改激活码信息</strong>
+      <div class="tip" id="edit-info"></div>
+      <div class="sheet-grid">
+        <label class="field"><span id="t-edit-holder">使用人</span><input class="input" id="e-holder" type="text" /></label>
+        <label class="field"><span id="t-edit-dept">部门</span><input class="input" id="e-dept" type="text" /></label>
+        <label class="field"><span id="t-edit-major">可用大版本</span><input class="input" id="e-major" type="number" min="1" max="99" /></label>
+        <label class="field span2"><span id="t-edit-note">备注</span><input class="input" id="e-note" type="text" /></label>
+      </div>
+      <div class="tip" id="t-edit-tip"></div>
+      <div class="msg" id="edit-msg"></div>
+      <div class="sheet-actions">
+        <button class="btn ghost sm" id="btn-edit-cancel" type="button">取消</button>
+        <button class="btn primary sm" id="btn-edit-ok" type="button">确定</button>
+      </div>
     </div>
 
     <!-- 轻提示：生成成功后从底部浮一下就消失，不打断操作 -->

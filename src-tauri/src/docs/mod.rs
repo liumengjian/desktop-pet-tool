@@ -301,7 +301,7 @@ pub fn docs_take_pending(state: State<'_, DocsState>) -> Vec<String> {
 pub fn docs_stage(app: AppHandle, state: State<'_, DocsState>, paths: Vec<String>) {
     // 未激活：拖文件到悬浮球也拦在入队之前，只提示激活
     if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
-        crate::license::notify_unlicensed(&app);
+        crate::license::notify_blocked(&app);
         return;
     }
     let mut list = state.pending.lock().unwrap();

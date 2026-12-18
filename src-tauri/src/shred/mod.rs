@@ -145,7 +145,7 @@ pub fn shred_take_pending(app: AppHandle, state: State<'_, ShredState>) -> Vec<S
     }
     // 未激活：右键「文件粉碎」被拦下，只提示激活，不把路径交给界面
     if !crate::license::is_licensed(&app.state::<crate::license::LicenseState>()) {
-        crate::license::notify_unlicensed(&app);
+        crate::license::notify_blocked(&app);
         return Vec::new();
     }
     pending
