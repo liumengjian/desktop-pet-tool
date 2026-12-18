@@ -1260,13 +1260,15 @@
 
     let state = { lang: 'zh', close: 'tray', petStyle: 'ball', petId: 'lihua' };
 
-    // 可选宠物（狸花猫 / 白色比熊 / 年轻简州猫 / 黑白奶牛猫 / 年轻橘白猫）
+    // 可选宠物（狸花猫 / 白色比熊 / 年轻简州猫 / 黑白奶牛猫 / 年轻橘白猫 / 布偶猫 / 蓝猫）
     const PETS = [
       { id: 'lihua', thumb: 'pets/lihua/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
       { id: 'bichon', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' },
       { id: 'jianzhou', thumb: 'pets/jianzhou/rest.webp', nameKey: 'set.petJianzhouName', descKey: 'set.petJianzhouDesc' },
       { id: 'cowcat', thumb: 'pets/cowcat/rest.webp', nameKey: 'set.petCowcatName', descKey: 'set.petCowcatDesc' },
-      { id: 'orangecat', thumb: 'pets/orangecat/rest.webp', nameKey: 'set.petOrangecatName', descKey: 'set.petOrangecatDesc' }
+      { id: 'orangecat', thumb: 'pets/orangecat/rest.webp', nameKey: 'set.petOrangecatName', descKey: 'set.petOrangecatDesc' },
+      { id: 'ragdoll', thumb: 'pets/ragdoll/rest.webp', nameKey: 'set.petRagdollName', descKey: 'set.petRagdollDesc' },
+      { id: 'bluecat', thumb: 'pets/bluecat/rest.webp', nameKey: 'set.petBluecatName', descKey: 'set.petBluecatDesc' }
     ];
 
     function buildPets() {
@@ -1698,8 +1700,8 @@
     // 之后的动态变化（录制提示出现 / 消失、语言切换后文案变长）继续跟随
     if (window.ResizeObserver) new ResizeObserver(fitSettingsWindow).observe(document.body);
 
-    // 加载当前配置（语言先落定，再显示其余文案）
-    window.api.getConfig().then(cfg => {
+    // 把配置落到界面上（首次加载 / 窗口被隐藏后重新打开都走这里）
+    function applyConfig(cfg) {
       window.I18N.setLang(cfg.lang || 'zh');
       tempDirInput.value = cfg.tempDir;
       alwaysOnTop.checked = !!cfg.alwaysOnTop;
@@ -1729,11 +1731,37 @@
       // 语言不同行数不同、色块没建出来时那行是 0 高，早量出来的都是错的。
       layoutReady = true;
       fitSettingsWindow();
-    }).catch(() => {
-      // 读配置失败也要放行量高，否则后端 400ms 兜底显示时高度还是占位值
-      layoutReady = true;
-      fitSettingsWindow();
-    });
+    }
+
+    // 重新打开设置时先回到初始视图（默认 tab、时间下拉收起、宠物列表滚回顶部），
+    // 再按最新配置重填，保证上次未保存的改动被丢弃。
+    function resetSettingsView() {
+      hideTimePop();
+      if (tabs.length && panes.length) {
+        tabs.forEach((t, i) => t.classList.toggle('on', i === 0));
+        panes.forEach(p => p.classList.toggle('on', p === panes[0]));
+      }
+      petList.scrollTop = 0;
+    }
+
+    // 加载当前配置（语言先落定，再显示其余文案）
+    function loadSettings() {
+      return window.api.getConfig().then(applyConfig).catch(() => {
+        // 读配置失败也要放行量高，否则后端 400ms 兜底显示时高度还是占位值
+        layoutReady = true;
+        fitSettingsWindow();
+      });
+    }
+
+    // 设置窗口关闭时后端只隐藏不销毁，并广播 settings-reset 让页面在隐藏状态下复位
+    if (window.__TAURI__ && window.__TAURI__.event) {
+      window.__TAURI__.event.listen('settings-reset', () => {
+        resetSettingsView();
+        loadSettings();
+      });
+    }
+
+    loadSettings();
 
     // 语言和其它设置一样，只在点「保存」时写入；点关闭则丢弃改动。
     browseBtn.addEventListener('click', async () => {

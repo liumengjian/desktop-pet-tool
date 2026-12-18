@@ -775,6 +775,10 @@
       'set.petCowcatDesc': '照片里这只，黑白奶牛猫，白围兜白爪子',
       'set.petOrangecatName': '橘白猫',
       'set.petOrangecatDesc': '照片里这只，年轻橘白猫，橘色虎斑白围兜',
+      'set.petRagdollName': '布偶猫',
+      'set.petRagdollDesc': '照片里这只，蓝眼双色布偶猫，白围脖白爪子',
+      'set.petBluecatName': '蓝猫',
+      'set.petBluecatDesc': '照片里这只，灰蓝英短蓝猫，粉色蝴蝶结围脖',
 
       'todo.title': '今日待办',
       'todo.float': '悬浮在桌面',
@@ -1596,6 +1600,10 @@
       'set.petCowcatDesc': 'The black-and-white cow cat from your photos, white bib and paws',
       'set.petOrangecatName': 'Orange & white cat',
       'set.petOrangecatDesc': 'The young orange tabby from your photos, white bib and paws',
+      'set.petRagdollName': 'Ragdoll',
+      'set.petRagdollDesc': 'The blue-eyed bicolor Ragdoll from your photos, white ruff and paws',
+      'set.petBluecatName': 'British Shorthair',
+      'set.petBluecatDesc': 'The blue British Shorthair from your photos, pink bow collar',
 
       'todo.title': "Today's todos",
       'todo.float': 'Float on desktop',

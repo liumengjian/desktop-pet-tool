@@ -36,6 +36,14 @@ const SETTINGS_W: f64 = 540.0;
 /// 通过 settings_fit 反推（540 宽下实测约 900px：四张卡片 + 页头 + 底部操作条）。
 /// 窗口在量完之前不显示，所以这个值偏大偏小都不影响观感，别拿它当最终尺寸。
 const SETTINGS_H: f64 = 900.0;
+/// 用户是否已经请求打开设置窗口（含右键菜单 / 托盘）。
+/// 预创建、隐藏复用的窗口在页面加载完调 settings_fit 时不能自己显示出来，
+/// 只有置位了这个标记才在尺寸落定后 show，避免启动时偷偷弹窗。
+static SETTINGS_SHOW_PENDING: AtomicBool = AtomicBool::new(false);
+/// 设置页是否已经完成首次量高（settings_fit 至少回调过一次）。
+/// 预创建窗口刚建好、页面还在加载时如果用户就点了设置，要等首次量高完再显示，
+/// 避免先按占位高度弹出来再被拉成最终高度。
+static SETTINGS_FIT_READY: AtomicBool = AtomicBool::new(false);
 /// 主窗口逻辑尺寸。窗口本身透明且用 SetWindowRgn 裁出可见区域，
 /// 尺寸给足是为了让文档气泡（列表 / 按钮 / 结果）有足够的可视空间。
 const MAIN_W: f64 = 500.0;
@@ -118,7 +126,7 @@ struct Config {
     /// 桌面主体样式："ball"（悬浮球，默认）| "pet"（动态宠物）。
     #[serde(default = "default_pet_style")]
     pet_style: String,
-    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat"。
+    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat" | "ragdoll" | "bluecat"。
     #[serde(default = "default_pet_id")]
     pet_id: String,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
@@ -1025,6 +1033,7 @@ fn settings_fit(app: AppHandle, height: f64) {
     let Some(w) = app.get_webview_window("settings") else {
         return;
     };
+    SETTINGS_FIT_READY.store(true, Ordering::SeqCst);
     let (_sx, _sy, _sw, sh) = monitor_from_point();
     let max_h = (sh as f64 - 48.0).max(320.0);
     let h = height.clamp(320.0, max_h);
@@ -1043,8 +1052,14 @@ fn settings_fit(app: AppHandle, height: f64) {
     }
     // 尺寸落定后再显示：用户第一眼看到的就是最终高度，不会出现「弹出后被撑开」的跳变。
     // 窗口已经显示时这里什么都不做，后续的量高只管改尺寸。
-    if !w.is_visible().unwrap_or(true) {
-        let _ = w.show();
+    // 注意：必须先把标记消费掉再判断是否可见，否则预创建窗口隐藏时残留的标记
+    // 会在关闭后的一次量高里把窗口又弹出来。
+    let pending = SETTINGS_SHOW_PENDING.swap(false, Ordering::SeqCst);
+    if pending {
+        if !w.is_visible().unwrap_or(false) {
+            center_settings(&w, h);
+            let _ = w.show();
+        }
         let _ = w.set_focus();
     }
 }
@@ -1071,77 +1086,156 @@ fn center_settings(w: &tauri::WebviewWindow, inner_h_css: f64) {
     let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
 }
 
+/// 创建隐藏的设置窗口（必须在主线程调用）。样式与尺寸策略和原来一致：
+/// 先不显示，等页面脚本量完最终高度调 settings_fit 后再由调用方决定是否 show。
+fn create_settings_window(app: &AppHandle) -> tauri::Result<tauri::WebviewWindow> {
+    SETTINGS_FIT_READY.store(false, Ordering::SeqCst);
+    let win = tauri::WebviewWindowBuilder::new(
+        app,
+        "settings",
+        tauri::WebviewUrl::App("settings.html".into()),
+    )
+    .devtools(false)
+    .title("设置")
+    .inner_size(SETTINGS_W, SETTINGS_H)
+    .resizable(false)
+    // Windows 上 resizable 和 maximizable 是独立的窗口样式：只关 resizable 时放大按钮
+    // 仍可点，点完会被内容撑大，紧接着 settings_fit 又按 540 宽 + 内容高缩回来。
+    .maximizable(false)
+    // 不在这里给 position：builder 收的是逻辑坐标，而 rcWork 是物理像素，
+    // 缩放不是 100% 时会先偏一截再被 center_settings 拉回来。窗口在定尺寸前不显示，
+    // 位置统一交给 center_settings（物理像素 set_position）处理就够了。
+    .visible(false)
+    .focused(false)
+    .build()?;
+    #[cfg(target_os = "windows")]
+    if let Ok(h) = win.hwnd() {
+        set_neutral_titlebar(h.0 as isize);
+    }
+    // 按占位高度先摆好位置：页面正常时会立刻被 settings_fit 纠正，这里只保证
+    // 兜底显示那一帧也在屏幕中间。
+    center_settings(&win, SETTINGS_H);
+    Ok(win)
+}
+
+/// 把已有的设置窗口摆到屏幕中间并显示（隐藏复用 / 首次打开共用）。
+fn show_settings_window(w: &tauri::WebviewWindow) {
+    SETTINGS_SHOW_PENDING.store(false, Ordering::SeqCst);
+    #[cfg(target_os = "windows")]
+    if let Ok(h) = w.hwnd() {
+        set_neutral_titlebar(h.0 as isize);
+    }
+    // 重新打开也回到屏幕中间：尺寸按窗口当前的 CSS 高度换算
+    let scale = match w.scale_factor() {
+        Ok(s) if s > 0.0 => s,
+        _ => 1.0,
+    };
+    let inner_h = w
+        .inner_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(SETTINGS_H);
+    center_settings(w, inner_h);
+    let _ = w.show();
+    let _ = w.set_focus();
+}
+
+/// 隐藏设置窗口并通知页面按最新配置复位。
+/// 不再销毁 WebView2 窗口：销毁后下次打开要重新创建窗口 + 加载页面，会卡好几秒。
+fn hide_settings_window(app: &AppHandle) {
+    note::stop_hotkey_recording(app);
+    SETTINGS_SHOW_PENDING.store(false, Ordering::SeqCst);
+    if let Some(w) = app.get_webview_window("settings") {
+        let _ = w.hide();
+        // 隐藏状态下复位（丢弃未保存改动、回到默认 tab），下次打开第一眼就是干净状态
+        let _ = app.emit_to("settings", "settings-reset", ());
+    }
+}
+
+/// 兜底：页面脚本出错 / 迟迟没调 settings_fit 时，400ms 后照样把窗口显示出来，
+/// 不能因为量高失败就让用户点了设置什么都不弹。只在仍处于「待显示」时生效。
+fn schedule_settings_fallback_show(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(400));
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if !SETTINGS_SHOW_PENDING.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            if let Some(w) = handle.get_webview_window("settings") {
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        });
+    });
+}
+
+/// 请求显示已存在的设置窗口：页面已经量好高就直接显示；
+/// 还在加载（预创建刚建好）就挂起，等 settings_fit 首次回调后再显示，避免高度跳变。
+fn request_show_settings_window(app: &AppHandle, w: &tauri::WebviewWindow) {
+    if SETTINGS_FIT_READY.load(Ordering::SeqCst) {
+        show_settings_window(w);
+        return;
+    }
+    SETTINGS_SHOW_PENDING.store(true, Ordering::SeqCst);
+    let scale = match w.scale_factor() {
+        Ok(s) if s > 0.0 => s,
+        _ => 1.0,
+    };
+    let inner_h = w
+        .inner_size()
+        .map(|s| s.height as f64 / scale)
+        .unwrap_or(SETTINGS_H);
+    center_settings(w, inner_h);
+    schedule_settings_fallback_show(app.clone());
+}
+
+/// 启动后延迟预建隐藏的设置窗口：等主界面先稳定显示，再在后台把设置页加载好、
+/// 量好最终高度并保持隐藏。之后点右键菜单「设置」只需 show()，不用现场创建 WebView2。
+fn prewarm_settings_window(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(1200));
+        if app.get_webview_window("settings").is_some() {
+            return;
+        }
+        let handle = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if handle.get_webview_window("settings").is_some() {
+                return;
+            }
+            if let Err(e) = create_settings_window(&handle) {
+                eprintln!("预创建设置窗口失败: {e}");
+            }
+        });
+    });
+}
+
 #[tauri::command]
-async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置：语言已在首次启动时按系统自动判定，用户不需要进来改
+async fn open_settings_command(app: AppHandle) {
+    // 未激活不给进设置：语言已在首次启动时按系统自动判定，用户不需要进来改
     if !license::is_licensed(&app.state::<license::LicenseState>()) {
         license::notify_blocked(&app);
         return;
     }
+    // 窗口已经存在（预创建或上次关闭后隐藏保留的）：直接显出来，毫秒级
     if let Some(w) = app.get_webview_window("settings") {
-        #[cfg(target_os = "windows")]
-        if let Ok(h) = w.hwnd() {
-            set_neutral_titlebar(h.0 as isize);
-        }
-        // 重新打开也回到屏幕中间：尺寸按窗口当前的 CSS 高度换算
-        let scale = match w.scale_factor() {
-            Ok(s) if s > 0.0 => s,
-            _ => 1.0,
-        };
-        let inner_h = w
-            .inner_size()
-            .map(|s| s.height as f64 / scale)
-            .unwrap_or(SETTINGS_H);
-        center_settings(&w, inner_h);
-        let _ = w.show();
-        let _ = w.set_focus();
+        request_show_settings_window(&app, &w);
         return;
     }
+    // 还没建出来（启动后 1.2 秒内就点了设置 / 预创建失败）：走原来的按需创建
+    SETTINGS_SHOW_PENDING.store(true, Ordering::SeqCst);
     let app_thread = app.clone();
     let _ = app.run_on_main_thread(move || {
-        match tauri::WebviewWindowBuilder::new(
-            &app_thread,
-            "settings",
-            tauri::WebviewUrl::App("settings.html".into()),
-        )
-        .devtools(false)
-        .title("设置")
-        .inner_size(SETTINGS_W, SETTINGS_H)
-        .resizable(false)
-        // Windows 上 resizable 和 maximizable 是独立的窗口样式：只关 resizable 时放大按钮
-        // 仍可点，点完会被内容撑大，紧接着 settings_fit 又按 540 宽 + 内容高缩回来。
-        .maximizable(false)
-        // 不在这里给 position：builder 收的是逻辑坐标，而 rcWork 是物理像素，
-        // 缩放不是 100% 时会先偏一截再被 center_settings 拉回来。窗口在定尺寸前不显示，
-        // 位置统一交给 center_settings（物理像素 set_position）处理就够了。
-        .visible(false)
-        .focused(false)
-        .build()
-        {
-            Ok(win) => {
-                #[cfg(target_os = "windows")]
-                if let Ok(h) = win.hwnd() {
-                    set_neutral_titlebar(h.0 as isize);
-                }
-                // 按占位高度先摆好位置：页面正常时会立刻被 settings_fit 纠正，这里只保证
-                // 兜底显示那一帧也在屏幕中间。
-                center_settings(&win, SETTINGS_H);
-                // 兜底：页面脚本出错 / 没调 settings_fit 时，400ms 后照样把窗口显示出来，
-                // 不能因为量高失败就让用户点了设置什么都不弹。
-                let fallback = app_thread.clone();
-                std::thread::spawn(move || {
-                    std::thread::sleep(std::time::Duration::from_millis(400));
-                    let handle = fallback.clone();
-                    let _ = fallback.run_on_main_thread(move || {
-                        if let Some(w) = handle.get_webview_window("settings") {
-                            if !w.is_visible().unwrap_or(true) {
-                                let _ = w.show();
-                                let _ = w.set_focus();
-                            }
-                        }
-                    });
-                });
+        // 排队期间预创建线程可能已经建好了
+        if let Some(w) = app_thread.get_webview_window("settings") {
+            request_show_settings_window(&app_thread, &w);
+            return;
+        }
+        match create_settings_window(&app_thread) {
+            Ok(_win) => {
+                schedule_settings_fallback_show(app_thread.clone());
             }
             Err(e) => {
+                SETTINGS_SHOW_PENDING.store(false, Ordering::SeqCst);
                 // 不要 panic（release 配置了 panic=abort，panic 会导致整个应用闪退）
                 eprintln!("创建设置窗口失败: {e}");
             }
@@ -1149,14 +1243,11 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
     });
 }
 
-// 关闭设置窗口。WebView2 下原生 window.close() 对非脚本创建的窗口无效，
-// 必须由后端关闭，否则点“保存/关闭”后窗口不会消失。
+// 关闭设置窗口：隐藏复用而不是销毁，下次打开秒开。
+// （WebView2 下原生 window.close() 对非脚本创建的窗口也无效，本来就必须后端处理。）
 #[tauri::command]
 fn close_settings(app: AppHandle) {
-    note::stop_hotkey_recording(&app);
-    if let Some(w) = app.get_webview_window("settings") {
-        let _ = w.close();
-    }
+    hide_settings_window(&app);
 }
 
 // ============== 授权窗口（激活 / 管理员登录 / 激活码管理） ==============
@@ -2634,8 +2725,19 @@ pub fn run() {
             license::start_watch(app.handle().clone());
             // 自动更新：每天固定时刻检查一次 + 启动补查（只在用户点确认后才下载安装）
             update::start_scheduler(app.handle().clone());
+            // 后台预建设置窗口并保持隐藏，点右键菜单「设置」时秒开
+            prewarm_settings_window(app.handle().clone());
 
             Ok(())
+        })
+        // 设置窗口关闭按钮 / Alt+F4 也改成隐藏复用，避免销毁后下次打开重新创建卡顿
+        .on_window_event(|window, event| {
+            if window.label() == "settings" {
+                if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    hide_settings_window(window.app_handle());
+                }
+            }
         })
         .invoke_handler(tauri::generate_handler![
             download_start,
