@@ -708,6 +708,114 @@
     .tp-ok:hover {
       background: #2b2b2b;
     }
+
+    /* ===== 主体样式 / 宠物选择 ===== */
+    [hidden] {
+      display: none !important;
+    }
+
+    .pet-list {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px;
+    }
+
+    .pet-card {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex: 1 1 180px;
+      min-width: 0;
+      padding: 8px 12px 8px 8px;
+      border: 1.5px solid var(--line);
+      border-radius: 12px;
+      background: #fff;
+      font-family: inherit;
+      text-align: left;
+      cursor: pointer;
+      transition: border-color 0.14s ease, box-shadow 0.14s ease, background 0.14s ease;
+    }
+
+    .pet-card:hover {
+      background: #fafafa;
+    }
+
+    .pet-card.on {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px var(--accent-soft);
+      background: #fff;
+    }
+
+    .pet-thumb {
+      flex: none;
+      width: 54px;
+      height: 54px;
+      border-radius: 10px;
+      background: linear-gradient(180deg, #f7f6f2, #ecebe6);
+      display: flex;
+      align-items: flex-end;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .pet-thumb img {
+      width: 100%;
+      height: 100%;
+      object-fit: contain;
+      display: block;
+      pointer-events: none;
+    }
+
+    .pet-meta {
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .pet-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--ink);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .pet-desc {
+      font-size: 10.5px;
+      color: var(--ink-3);
+      line-height: 1.4;
+    }
+
+    .pet-check {
+      position: absolute;
+      top: 8px;
+      right: 8px;
+      width: 16px;
+      height: 16px;
+      border-radius: 50%;
+      border: 1.5px solid #d5d5d5;
+      background: #fff;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .pet-card.on .pet-check {
+      border-color: var(--accent);
+      background: var(--accent);
+    }
+
+    .pet-card.on .pet-check::after {
+      content: '';
+      width: 7px;
+      height: 4px;
+      border-left: 1.5px solid #fff;
+      border-bottom: 1.5px solid #fff;
+      transform: translateY(-1px) rotate(-45deg);
+    }
   </style>
 </head>
 
@@ -725,8 +833,20 @@
 
     <div class="panes" id="panes">
       <section class="pane on" data-pane="look">
-        <!-- 悬浮球外观 -->
+        <!-- 主体样式：悬浮球 / 宠物 -->
         <div class="card">
+          <div class="card-hd">
+            <i class="dot"></i>
+            <span data-i18n="set.secStyle">主体样式</span>
+          </div>
+          <div class="seg" id="segStyle">
+            <button type="button" data-val="ball" data-i18n="set.styleBall">悬浮球</button>
+            <button type="button" data-val="pet" data-i18n="set.stylePet">宠物</button>
+          </div>
+        </div>
+
+        <!-- 悬浮球外观（仅样式为悬浮球时显示） -->
+        <div class="card" id="ballLookCard">
           <div class="card-hd">
             <i class="dot"></i>
             <span data-i18n="set.secAppearance">悬浮球外观</span>
@@ -772,6 +892,15 @@
           </div>
         </div>
 
+        <!-- 宠物选择（仅样式为宠物时显示） -->
+        <div class="card" id="petLookCard" hidden>
+          <div class="card-hd">
+            <i class="dot"></i>
+            <span data-i18n="set.secPet">选择宠物</span>
+          </div>
+          <div class="pet-list" id="petList"></div>
+        </div>
+
       </section>
 
       <!-- 通用 -->
@@ -786,7 +915,6 @@
             <button type="button" data-val="zh">中文</button>
             <button type="button" data-val="en">English</button>
           </div>
-          <div class="tip" data-i18n="set.langTip">点「保存」后生效，菜单与悬浮球气泡都会跟着换。</div>
         </div>
 
         <!-- 临时文件存放路径 -->
@@ -799,7 +927,6 @@
             <input type="text" id="tempDir" readonly>
             <button class="btn" id="browseBtn" data-i18n="common.browse">浏览</button>
           </div>
-          <div class="tip" data-i18n="set.tempPathTip">生成的文件会先保存到这里，复制到剪贴板后可随时清理。</div>
         </div>
 
         <!-- 窗口置顶 -->
@@ -813,7 +940,6 @@
             <span class="track"></span>
             <span class="lb" data-i18n="set.alwaysOnTop">窗口始终置顶</span>
           </label>
-          <div class="tip" data-i18n="set.alwaysOnTopTip">开启后悬浮球始终浮在其它窗口之上，不会被遮挡。</div>
         </div>
 
         <!-- 关闭行为 -->
@@ -828,7 +954,6 @@
               <button type="button" data-val="tray" data-i18n="set.closeTray">最小化到系统托盘</button>
               <button type="button" data-val="quit" data-i18n="set.closeQuit">直接退出</button>
             </div>
-            <div class="tip" data-i18n="set.closeTip">最小化到托盘后，可从系统托盘图标点击恢复悬浮窗。</div>
           </div>
         </div>
       </section>
@@ -845,8 +970,6 @@
             <button class="btn" id="hotkeyBtn" data-i18n="set.hotkeyRecord">录制</button>
             <button class="btn ghost" id="hotkeyClearBtn" data-i18n="set.hotkeyClear">清除</button>
           </div>
-          <div class="tip" data-i18n="set.hotkeyTip">点「录制」（或点输入框）后依次按下要用的键，例如先按 C 再按 V 就得到
-            C+V；组合键要同时按下才能触发。录制完点「完成录制」，再点「保存」生效；也可直接点「保存」。留空表示不启用。</div>
           <div class="tip" id="hotkeyMsg" hidden></div>
         </div>
 
@@ -933,6 +1056,10 @@
     const pvSB = document.getElementById('pvSB');
     const pvSC = document.getElementById('pvSC');
     const resetLook = document.getElementById('resetLook');
+    const segStyle = document.getElementById('segStyle');
+    const ballLookCard = document.getElementById('ballLookCard');
+    const petLookCard = document.getElementById('petLookCard');
+    const petList = document.getElementById('petList');
     const tabsNav = document.getElementById('tabs');
     const panesBox = document.getElementById('panes');
     const remindAt = document.getElementById('timePick');
@@ -1082,7 +1209,46 @@
     let ballEyeColor = '';
     let ballSize = BALL_DEF_SIZE;
 
-    let state = { lang: 'zh', close: 'tray' };
+    let state = { lang: 'zh', close: 'tray', petStyle: 'ball', petId: 'cat' };
+
+    // 可选宠物（照片里的狸花猫 / 白色比熊）
+    const PETS = [
+      { id: 'cat', thumb: 'pets/cat/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
+      { id: 'bichon', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' }
+    ];
+
+    function buildPets() {
+      petList.innerHTML = '';
+      PETS.forEach((pet) => {
+        const card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'pet-card';
+        card.dataset.id = pet.id;
+        card.innerHTML =
+          '<span class="pet-thumb"><img alt="" draggable="false"></span>' +
+          '<span class="pet-meta"><span class="pet-name"></span><span class="pet-desc"></span></span>' +
+          '<span class="pet-check" aria-hidden="true"></span>';
+        card.querySelector('img').src = pet.thumb;
+        card.querySelector('.pet-name').textContent = window.I18N.t(pet.nameKey);
+        card.querySelector('.pet-desc').textContent = window.I18N.t(pet.descKey);
+        card.addEventListener('click', () => {
+          state.petId = pet.id;
+          syncStyle();
+        });
+        petList.appendChild(card);
+      });
+    }
+
+    // 样式切换：只有悬浮球才显示球体外观配置，选宠物才显示宠物选择
+    function syncStyle() {
+      const isBall = state.petStyle !== 'pet';
+      ballLookCard.hidden = !isBall;
+      petLookCard.hidden = isBall;
+      Array.prototype.forEach.call(petList.querySelectorAll('.pet-card'), (el) => {
+        el.classList.toggle('on', el.dataset.id === state.petId);
+      });
+      fitSettingsWindow();
+    }
 
     // 体色 → 亮部 / 暗部（与引擎 shade() 同为「按比例推向白/黑」），预览用
     function shade(hex, amt) {
@@ -1239,9 +1405,15 @@
       Array.prototype.forEach.call(segClose.querySelectorAll('button'), (b) => {
         b.classList.toggle('on', b.dataset.val === state.close);
       });
+      Array.prototype.forEach.call(segStyle.querySelectorAll('button'), (b) => {
+        b.classList.toggle('on', b.dataset.val === state.petStyle);
+      });
     }
     bindSeg(segLang, 'lang');
     bindSeg(segClose, 'close');
+    bindSeg(segStyle, 'petStyle');
+    // 样式切换时同步两张卡片的显隐
+    segStyle.addEventListener('click', () => syncStyle());
 
     // ---- 快捷键录制 ----
     const MOD_ORDER = ['Ctrl', 'Shift', 'Alt', 'Win'];
@@ -1481,6 +1653,8 @@
       alwaysOnTop.checked = !!cfg.alwaysOnTop;
       state.lang = cfg.lang === 'en' ? 'en' : 'zh';
       state.close = cfg.closeToTray ? 'tray' : 'quit';
+      state.petStyle = cfg.petStyle === 'pet' ? 'pet' : 'ball';
+      state.petId = PETS.some((p) => p.id === cfg.petId) ? cfg.petId : 'cat';
       ballColor = /^#[0-9a-f]{6}$/i.test(cfg.ballColor || '') ? cfg.ballColor.toUpperCase() : BALL_DEF_COLOR;
       // 眼睛颜色：合法即用，否则回落到「自动」
       ballEyeColor = /^#[0-9a-f]{6}$/i.test(cfg.ballEyeColor || '') ? cfg.ballEyeColor.toUpperCase() : '';
@@ -1495,6 +1669,8 @@
       buildSwatches();
       buildEyeSwatches();
       syncLook();
+      buildPets();
+      syncStyle();
       setRecordingUI(false);
       // 文案、色块都落定，这才是最终布局：从这里开始才允许量高。
       // 语言不同行数不同、色块没建出来时那行是 0 高，早量出来的都是错的。
@@ -1523,6 +1699,8 @@
         ballColor: ballColor,
         ballEyeColor: ballEyeColor,
         ballSize: ballSize,
+        petStyle: state.petStyle,
+        petId: state.petId,
         todoRemindOn: remindOn.checked,
         todoRemindAt: remindTime
       });

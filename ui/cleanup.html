@@ -8,185 +8,329 @@
 <body>
   <header class="topbar">
     <div class="brand">
-      <span class="brand-dot"></span>
+      <span class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4.5" width="18" height="6.5" rx="2"></rect>
+          <rect x="3" y="13" width="18" height="6.5" rx="2"></rect>
+          <path d="M7 7.7h.01M7 16.2h.01"></path>
+        </svg>
+      </span>
       <span class="brand-title" data-i18n="disk.title">磁盘清理</span>
-      <span id="adminBadge" class="badge" data-i18n="disk.admin.user">普通权限</span>
+      <span id="topHint" class="brand-hint"></span>
     </div>
     <div class="top-actions">
-      <span id="topHint" class="top-hint"></span>
-      <button id="elevateBtn" class="btn ghost hidden" data-i18n="disk.elevate">以管理员重启</button>
+      <span id="adminBadge" class="badge" data-i18n="disk.admin.user">普通权限</span>
+      <button id="elevateBtn" class="btn sm hidden" data-i18n="disk.elevate">以管理员重启</button>
     </div>
   </header>
 
-  <nav class="tabs">
-    <button class="tab active" data-tab="junk" data-i18n="disk.tab.junk">垃圾清理</button>
-    <button class="tab" data-tab="large" data-i18n="disk.tab.large">大文件</button>
-    <button class="tab" data-tab="cdrive" data-i18n="disk.tab.cdrive">C 盘专清</button>
-    <button class="tab" data-tab="startup" data-i18n="disk.tab.startup">启动项管理</button>
+  <nav class="tabs" role="tablist">
+    <button class="tab active" data-tab="junk" role="tab" aria-selected="true">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 2.6V10"></path>
+        <path d="M9.9 10h4.2l2.5 10.6H7.4z"></path>
+        <path d="M11 13.6v5.6"></path>
+        <path d="M13 13.6v5.6"></path>
+      </svg>
+      <span data-i18n="disk.tab.junk">垃圾清理</span>
+      <em id="tabJunkBadge" class="tab-badge hidden"></em>
+    </button>
+    <button class="tab" data-tab="large" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M14 3.5H7.5a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V8z"></path>
+        <path d="M14 3.5V8h4.5"></path>
+      </svg>
+      <span data-i18n="disk.tab.large">大文件</span>
+    </button>
+    <button class="tab" data-tab="cdrive" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.5" y="4" width="17" height="16" rx="2.5"></rect>
+        <path d="M3.5 10h17"></path>
+        <path d="M7 14h4"></path>
+      </svg>
+      <span data-i18n="disk.tab.cdrive">C 盘专清</span>
+    </button>
+    <button class="tab" data-tab="cache" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <rect x="3.5" y="4" width="17" height="5" rx="1.6"></rect>
+        <path d="M5.2 9v8.6a2 2 0 0 0 2 2h9.6a2 2 0 0 0 2-2V9"></path>
+        <path d="M10 12.5h4"></path>
+      </svg>
+      <span data-i18n="disk.tab.cache">软件缓存</span>
+      <em id="tabCacheBadge" class="tab-badge hidden"></em>
+    </button>
+    <button class="tab" data-tab="startup" role="tab" aria-selected="false">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M12 3.5v8"></path>
+        <path d="M7 6.2a7 7 0 1 0 10 0"></path>
+      </svg>
+      <span data-i18n="disk.tab.startup">启动项管理</span>
+    </button>
+    <span id="tabIndicator" class="tab-indicator"></span>
   </nav>
 
   <main class="content">
     <!-- 垃圾清理 -->
-    <section id="panelJunk" class="panel">
-      <div class="toolbar">
-        <div id="junkDisks" class="disk-strip"></div>
-        <div class="toolbar-actions">
-          <button id="junkCancel" class="btn ghost hidden" data-i18n="disk.cancel">取消扫描</button>
+    <section id="panelJunk" class="panel" role="tabpanel">
+      <div class="hero">
+        <div class="hero-main">
+          <div class="hero-k" data-i18n="disk.junk.statTotal">可释放空间</div>
+          <div class="hero-v" id="junkTotal">—</div>
+          <div class="hero-sub" id="junkMeta"></div>
+          <div class="bar hero-bar"><i id="junkBar"></i></div>
+        </div>
+        <div id="junkStats" class="hero-side hidden">
+          <div class="mini">
+            <b id="junkFiles">—</b>
+            <span data-i18n="disk.junk.statFiles">已扫描文件</span>
+          </div>
+          <div class="mini">
+            <b id="junkCats">—</b>
+            <span data-i18n="disk.junk.statCats">清理项</span>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button id="junkCancel" class="btn hidden" data-i18n="disk.cancel">取消扫描</button>
           <button id="junkScan" class="btn primary" data-i18n="disk.junk.scan">扫描垃圾</button>
         </div>
       </div>
-      <div class="progress-line">
-        <div class="bar"><i id="junkBar"></i></div>
-        <span id="junkMeta" class="meta"></span>
-      </div>
-      <div id="junkNotice" class="notice hidden"></div>
 
-      <div class="list-head">
-        <span data-i18n="disk.junk.category">清理项</span>
-        <span data-i18n="disk.junk.size">可释放</span>
-      </div>
-      <div id="junkList" class="scroll list">
-        <div class="empty" data-i18n="disk.emptyHint">点「扫描垃圾」开始检查，扫描只读，不会改动任何文件。</div>
+      <div class="strip-row">
+        <div id="junkDisks" class="disk-strip"></div>
       </div>
 
-      <footer class="footer">
-        <label class="check"><input type="checkbox" id="junkAll"><span data-i18n="disk.junk.all">全选</span></label>
-        <span id="junkSummary" class="summary">—</span>
+      <div class="list-block">
+        <div id="junkHead" class="lhead hidden">
+          <label class="check tri"><input type="checkbox" id="junkAll"><span class="tri-box"></span><span data-i18n="disk.junk.all">全选</span></label>
+          <span class="lhead-t" data-i18n="disk.junk.category">清理项</span>
+          <span class="lhead-s" data-i18n="disk.junk.size">可释放</span>
+        </div>
+        <div id="junkList" class="scroll list"></div>
+      </div>
+
+      <footer id="junkFoot" class="pfoot hidden">
+        <span id="junkSummary" class="summary"></span>
         <button id="junkClean" class="btn danger" disabled data-i18n="disk.cleanSelected">清理选中</button>
       </footer>
     </section>
 
     <!-- 大文件 -->
-    <section id="panelLarge" class="panel hidden">
-      <div class="toolbar">
-        <div id="largeDisks" class="disk-strip"></div>
-        <div class="toolbar-actions">
-          <label class="select-wrap">
-            <span data-i18n="disk.large.min">最小体积</span>
-            <select id="largeMin">
-              <option value="100">100 MB</option>
-              <option value="300">300 MB</option>
-              <option value="500" selected>500 MB</option>
-              <option value="1024">1 GB</option>
-            </select>
-          </label>
-          <button id="largeCancel" class="btn ghost hidden" data-i18n="disk.cancel">取消扫描</button>
+    <section id="panelLarge" class="panel hidden" role="tabpanel">
+      <div class="hero">
+        <div class="hero-main">
+          <div class="hero-k" data-i18n="disk.large.heroK">大文件占用</div>
+          <div class="hero-v" id="largeBig">—</div>
+          <div class="hero-sub" id="largeMeta"></div>
+          <div class="bar hero-bar"><i id="largeBar"></i></div>
+        </div>
+        <div id="largeStats" class="hero-side hidden">
+          <div class="mini">
+            <b id="largeCount">—</b>
+            <span data-i18n="disk.large.statFiles">文件</span>
+          </div>
+          <div class="mini">
+            <b id="largeSelN">—</b>
+            <span data-i18n="disk.large.statSel">已选</span>
+          </div>
+        </div>
+        <div class="hero-actions">
+          <button id="largeCancel" class="btn hidden" data-i18n="disk.cancel">取消扫描</button>
           <button id="largeScan" class="btn primary" data-i18n="disk.large.scan">扫描大文件</button>
         </div>
       </div>
-      <div class="progress-line">
-        <div class="bar"><i id="largeBar"></i></div>
-        <span id="largeMeta" class="meta"></span>
-      </div>
-      <div class="notice" data-i18n="disk.large.hint">已跳过 C:\Windows 等系统目录；删除不可恢复，请逐项确认。</div>
 
-      <div class="table-head">
-        <label class="check"><input type="checkbox" id="largeAll"></label>
-        <span class="col-name" data-i18n="disk.large.name">文件</span>
-        <span class="col-size" data-i18n="disk.large.size">大小</span>
-        <span class="col-time" data-i18n="disk.large.time">修改时间</span>
-        <span class="col-op" data-i18n="disk.large.actions">操作</span>
-      </div>
-      <div id="largeList" class="scroll list table">
-        <div class="empty" data-i18n="disk.large.emptyHint">扫描后会列出超过阈值的大文件。</div>
+      <div class="strip-row">
+        <div id="largeDisks" class="disk-strip"></div>
+        <div class="strip-right">
+          <span class="seg-label" data-i18n="disk.large.min">最小体积</span>
+          <div id="largeMinSeg" class="seg">
+            <button class="seg-btn" data-min="100">100 MB</button>
+            <button class="seg-btn" data-min="300">300 MB</button>
+            <button class="seg-btn active" data-min="500">500 MB</button>
+            <button class="seg-btn" data-min="1024">1 GB</button>
+          </div>
+        </div>
       </div>
 
-      <footer class="footer">
-        <span id="largeSummary" class="summary">—</span>
+      <div class="table">
+        <div id="largeHead" class="thead large-grid hidden">
+          <label class="check tri cb-only"><input type="checkbox" id="largeAll"><span class="tri-box"></span></label>
+          <span></span>
+          <span data-i18n="disk.large.name">文件</span>
+          <span class="ta-r" data-i18n="disk.large.size">大小</span>
+          <span class="ta-r" data-i18n="disk.large.time">修改时间</span>
+          <span class="ta-r" data-i18n="disk.large.actions">操作</span>
+        </div>
+        <div id="largeList" class="tbody scroll"></div>
+      </div>
+
+      <footer id="largeFoot" class="pfoot hidden">
+        <span id="largeSummary" class="summary"></span>
         <button id="largeDelete" class="btn danger" disabled data-i18n="disk.large.delete">删除选中</button>
       </footer>
     </section>
 
     <!-- C 盘专清 -->
-    <section id="panelC" class="panel hidden">
-      <div class="c-scroll">
-        <div class="card">
-          <div class="card-head">
-            <span data-i18n="disk.c.overview">C 盘概况</span>
-            <span id="cFree" class="meta"></span>
-            <span class="spacer"></span>
-            <button id="cAnalyze" class="btn ghost" data-i18n="disk.c.analyze">分析空间占用</button>
-            <button id="cCancel" class="btn ghost hidden" data-i18n="disk.cancel">取消扫描</button>
-          </div>
-          <div class="bar big"><i id="cBar"></i></div>
-          <div class="progress-line">
-            <span id="cMeta" class="meta"></span>
-          </div>
-          <div id="cGroupsWrap" class="groups-wrap hidden">
-            <div class="crumbs">
-              <button id="cUp" class="link hidden" data-i18n="disk.c.up">← 上一级</button>
-              <span id="cPath" class="crumb-path"></span>
-              <span class="meta" data-i18n="disk.c.drill">点目录继续下钻</span>
+    <section id="panelC" class="panel page hidden" role="tabpanel">
+      <section class="card">
+        <div class="ov">
+          <div class="donut-wrap">
+            <svg class="donut" viewBox="0 0 120 120" aria-hidden="true">
+              <defs>
+                <linearGradient id="donutGrad" x1="0" y1="0" x2="1" y2="1">
+                  <stop offset="0%" stop-color="#8b8698"></stop>
+                  <stop offset="100%" stop-color="#3c3c3c"></stop>
+                </linearGradient>
+              </defs>
+              <circle class="donut-track" cx="60" cy="60" r="50"></circle>
+              <circle id="cDonut" class="donut-fill" cx="60" cy="60" r="50"></circle>
+            </svg>
+            <div class="donut-center">
+              <b id="cDonutPct">—</b>
+              <span data-i18n="disk.c.usedLabel">已用</span>
             </div>
-            <div id="cGroups" class="scroll groups"></div>
+          </div>
+          <div class="ov-main">
+            <div class="ov-legend">
+              <div class="lg"><i class="lg-dot used"></i><span data-i18n="disk.c.usedLabel">已用</span><b id="cUsed">—</b></div>
+              <div class="lg-sep"></div>
+              <div class="lg"><i class="lg-dot free"></i><span data-i18n="disk.c.freeLabel">可用</span><b id="cFreeSize">—</b></div>
+              <div class="lg-sep"></div>
+              <div class="lg"><i class="lg-dot total"></i><span data-i18n="disk.c.totalLabel">总容量</span><b id="cTotalSize">—</b></div>
+            </div>
+            <div class="ov-actions">
+              <button id="cAnalyze" class="btn primary" data-i18n="disk.c.analyze">分析空间占用</button>
+              <button id="cCancel" class="btn hidden" data-i18n="disk.cancel">取消扫描</button>
+              <span id="cMeta" class="meta"></span>
+            </div>
           </div>
         </div>
+      </section>
 
-        <div class="card">
-          <div class="card-head">
-            <span data-i18n="disk.c.system">系统级清理</span>
-            <span id="cReclaim" class="meta"></span>
-            <span class="spacer"></span>
-            <button id="cSystemScan" class="btn ghost" data-i18n="disk.c.systemScan">重新统计</button>
+      <section class="card">
+        <header class="card-h">
+          <span class="card-t" data-i18n="disk.c.space">空间分布</span>
+          <div class="spacer"></div>
+        </header>
+        <div class="bar slim c-prog"><i id="cProgBar"></i></div>
+        <div id="cGroupsWrap" class="groups-wrap hidden">
+          <div class="crumbs">
+            <button id="cUp" class="icon-btn hidden" data-i18n-title="disk.c.up" title="← 上一级">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5"></path><path d="M6 11l6-6 6 6"></path></svg>
+            </button>
+            <div id="cPathCrumbs" class="crumbs-path"></div>
           </div>
-          <div id="cSystem" class="sys-grid">
-            <div class="empty" data-i18n="disk.c.systemHint">统计休眠文件、旧系统备份、回收站等系统级占用。</div>
+          <div id="cGroups" class="groups"></div>
+        </div>
+        <div id="cSpaceEmpty" class="empty">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>
+          <span data-i18n="disk.c.spaceEmpty">点「分析空间占用」查看 C 盘被谁占满。</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <header class="card-h">
+          <span class="card-t" data-i18n="disk.c.system">系统级清理</span>
+          <span id="cReclaim" class="pill"></span>
+          <div class="spacer"></div>
+          <button id="cSystemScan" class="btn sm" data-i18n="disk.c.systemScan">重新统计</button>
+        </header>
+        <div id="cSystem" class="sys-grid"></div>
+      </section>
+
+      <section class="card">
+        <header class="card-h">
+          <span class="card-t" data-i18n="disk.c.apps">C 盘应用</span>
+          <span id="cAppsMeta" class="meta"></span>
+          <div class="spacer"></div>
+          <div class="search">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="6.5"></circle><path d="M16 16l4.5 4.5"></path></svg>
+            <input id="cAppSearch" type="search" data-i18n-placeholder="disk.c.appSearch" placeholder="搜索应用名或路径">
+          </div>
+          <label class="select-wrap">
+            <span data-i18n="disk.c.migrateTo">迁移到</span>
+            <select id="cTargetDrive"></select>
+          </label>
+          <button id="cAppsScan" class="btn sm" data-i18n="disk.c.appScan">扫描应用列表</button>
+        </header>
+        <div id="cApps" class="apps scroll"></div>
+      </section>
+    </section>
+
+    <!-- 软件缓存 -->
+    <section id="panelCache" class="panel hidden" role="tabpanel">
+      <div class="hero">
+        <div class="hero-main">
+          <div class="hero-k" data-i18n="disk.cache.statTotal">可清理缓存</div>
+          <div class="hero-v" id="cacheTotal">—</div>
+          <div class="hero-sub" id="cacheMeta"></div>
+          <div class="bar hero-bar"><i id="cacheBar"></i></div>
+        </div>
+        <div id="cacheStats" class="hero-side hidden">
+          <div class="mini">
+            <b id="cacheApps">—</b>
+            <span data-i18n="disk.cache.statApps">应用</span>
+          </div>
+          <div class="mini">
+            <b id="cacheFiles">—</b>
+            <span data-i18n="disk.cache.statFiles">文件</span>
           </div>
         </div>
-
-        <div class="card">
-          <div class="card-head">
-            <span data-i18n="disk.cache.title">软件缓存数据清理</span>
-            <span id="cCacheMeta" class="meta"></span>
-            <span class="spacer"></span>
-            <button id="cCacheScan" class="btn ghost" data-i18n="disk.cache.scan">扫描软件缓存</button>
-          </div>
-          <div class="notice" data-i18n="disk.cache.hint">只清理缓存、日志和临时文件；聊天图片 / 视频 / 文件与草稿备份属于历史内容，已单独标为高风险，默认不勾选。建议先退出对应软件，占用中的文件会跳过。</div>
-          <div id="cCacheList" class="scroll cache-list">
-            <div class="empty" data-i18n="disk.cache.emptyHint">扫描后按应用列出所有缓存，每项可选择 7 天前、30 天前、90 天前、半年前、更早的数据。</div>
-          </div>
-          <footer class="footer">
-            <span id="cCacheSummary" class="summary">—</span>
-            <button id="cCacheClean" class="btn danger" disabled data-i18n="disk.cache.clean">清理选中</button>
-          </footer>
-        </div>
-
-        <div class="card">
-          <div class="card-head">
-            <span data-i18n="disk.c.apps">C 盘应用</span>
-            <span id="cAppsMeta" class="meta"></span>
-            <span class="spacer"></span>
-            <label class="select-wrap">
-              <span data-i18n="disk.c.migrateTo">迁移到</span>
-              <select id="cTargetDrive"></select>
-            </label>
-            <button id="cAppsScan" class="btn ghost" data-i18n="disk.c.appScan">扫描应用列表</button>
-          </div>
-          <div class="notice" data-i18n="disk.c.appsHint">迁移会移动目录并建立目录联接，应用仍从原路径启动；卸载会启动应用自带卸载程序，并清理安装目录残留。执行前请先退出该应用。</div>
-          <div id="cApps" class="scroll apps">
-            <div class="empty" data-i18n="disk.c.appEmpty">还没有扫描应用列表。</div>
-          </div>
+        <div class="hero-actions">
+          <button id="cacheCancel" class="btn hidden" data-i18n="disk.cancel">取消扫描</button>
+          <button id="cacheScan" class="btn primary" data-i18n="disk.cache.scan">扫描软件缓存</button>
         </div>
       </div>
+
+      <div id="cacheTools" class="strip-row hidden">
+        <div class="chips">
+          <button id="cachePickSafe" class="chip" data-i18n="disk.cache.pickSafe">全选安全项</button>
+          <button id="cachePickOld" class="chip" data-i18n="disk.cache.pickOld">只选 90 天前</button>
+          <button id="cacheClear" class="chip" data-i18n="disk.cache.clearSel">清除选择</button>
+        </div>
+      </div>
+
+      <div class="table">
+        <div id="cacheHead" class="thead cache-grid hidden"></div>
+        <div id="cacheList" class="tbody scroll"></div>
+      </div>
+
+      <footer id="cacheFoot" class="pfoot hidden">
+        <span id="cacheSummary" class="summary"></span>
+        <button id="cacheClean" class="btn danger" disabled data-i18n="disk.cache.clean">清理选中</button>
+      </footer>
     </section>
 
     <!-- 启动项管理 -->
-    <section id="panelStartup" class="panel hidden">
-      <div class="toolbar">
-        <span id="startupMeta" class="meta"></span>
-        <div class="toolbar-actions">
+    <section id="panelStartup" class="panel hidden" role="tabpanel">
+      <div class="ctrlbar">
+        <div id="startupFilter" class="seg">
+          <button class="seg-btn active" data-filter="all">
+            <span data-i18n="disk.startup.filter.all">全部</span><b id="sfAll">0</b>
+          </button>
+          <button class="seg-btn" data-filter="on">
+            <span data-i18n="disk.startup.filter.on">已启用</span><b id="sfOn">0</b>
+          </button>
+          <button class="seg-btn" data-filter="off">
+            <span data-i18n="disk.startup.filter.off">已禁用</span><b id="sfOff">0</b>
+          </button>
+          <button class="seg-btn" data-filter="rec">
+            <span data-i18n="disk.startup.filter.rec">建议关闭</span><b id="sfRec">0</b>
+          </button>
+        </div>
+        <div class="ctrlbar-right">
+          <span id="startupMeta" class="meta"></span>
           <button id="startupScan" class="btn primary" data-i18n="disk.startup.scan">扫描启动项</button>
         </div>
       </div>
-      <div class="notice" data-i18n="disk.startup.hint">禁用只会把启动项标记为关闭（与任务管理器一致），不会删除注册表项或快捷方式，随时可以重新启用。</div>
 
-      <div class="list-head startup-head">
-        <span data-i18n="disk.startup.item">启动项</span>
-        <span data-i18n="disk.startup.source">来源</span>
-        <span data-i18n="disk.startup.actions">操作</span>
-      </div>
-      <div id="startupList" class="scroll list">
-        <div class="empty" data-i18n="disk.startup.emptyHint">点「扫描启动项」查看当前开机自启的程序。</div>
+      <div class="list-block">
+        <div id="startupHead" class="lhead startup-grid hidden">
+          <span data-i18n="disk.startup.item">启动项</span>
+          <span data-i18n="disk.startup.source">来源</span>
+          <span class="ta-r" data-i18n="disk.startup.actions">操作</span>
+        </div>
+        <div id="startupList" class="scroll list"></div>
       </div>
     </section>
   </main>
@@ -196,7 +340,7 @@
       <h3 id="modalTitle"></h3>
       <div id="modalBody" class="modal-body"></div>
       <div class="modal-actions">
-        <button id="modalCancel" class="btn ghost" data-i18n="disk.cancelBtn">取消</button>
+        <button id="modalCancel" class="btn" data-i18n="disk.cancelBtn">取消</button>
         <button id="modalOk" class="btn danger" data-i18n="disk.ok">确定</button>
       </div>
     </div>

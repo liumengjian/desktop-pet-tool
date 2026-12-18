@@ -65,6 +65,58 @@ body {
   pointer-events: none;
 }
 
+/* ===== 宠物主体（样式=宠物时由 #petStage 播放透明底 WebM） ===== */
+.pet-stage {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+}
+.pet-stage.hidden { display: none; }
+/* 后台解码源：不参与显示但持续播放，由 canvas 逐帧取像 */
+.pet-source {
+  position: absolute;
+  left: -99px;
+  top: -99px;
+  width: 2px;
+  height: 2px;
+  opacity: 0;
+  pointer-events: none;
+}
+/* 唯一可见层：透明底 canvas（内部 512×512），逐帧画当前活动视频，切换时原子换帧 */
+.pet-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 2;
+}
+.pet-still {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  object-position: center bottom;
+  pointer-events: none;
+  user-select: none;
+  opacity: 1;
+  z-index: 1;
+  transition: opacity 0.18s ease;
+}
+.pet-stage.video-ready .pet-still { opacity: 0; }
+/* 宠物模式：隐藏圆形表情引擎和圆形进度环（球下百分比胶囊保留），宠物是方形画布 */
+body.pet-mode #eb-render { display: none; }
+body.pet-mode .ball-progress { display: none !important; }
+/* 宠物模式不做 hover / 按压缩放：视频播放中反复缩放会闪动、也会打断观感 */
+body.pet-mode .float-button:hover,
+body.pet-mode .float-button:active,
+body.pet-mode .float-button.hovered,
+body.pet-mode .float-button.hovered:active {
+  transform: none;
+}
+
 /* 悬浮球右上角小关闭按钮：位于主体右上方外侧（不覆盖主体，hover 时显示） */
 .mini-close {
   position: absolute;

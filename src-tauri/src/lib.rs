@@ -115,6 +115,12 @@ struct Config {
     /// 悬浮球直径（CSS px），56~200；旧配置没有时用 64。
     #[serde(default = "default_ball_size")]
     ball_size: u32,
+    /// 桌面主体样式："ball"（悬浮球，默认）| "pet"（动态宠物）。
+    #[serde(default = "default_pet_style")]
+    pet_style: String,
+    /// 选中的宠物 id："cat"（默认）| "bichon"。
+    #[serde(default = "default_pet_id")]
+    pet_id: String,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
     #[serde(default)]
     last_update_check: i64,
@@ -129,6 +135,14 @@ fn default_ball_color() -> String {
 
 fn default_ball_size() -> u32 {
     64
+}
+
+fn default_pet_style() -> String {
+    "ball".to_string()
+}
+
+fn default_pet_id() -> String {
+    "cat".to_string()
 }
 
 fn default_lang() -> String {
@@ -182,6 +196,8 @@ impl Default for Config {
             ball_color: default_ball_color(),
             ball_eye_color: String::new(),
             ball_size: default_ball_size(),
+            pet_style: default_pet_style(),
+            pet_id: default_pet_id(),
             last_update_check: 0,
             pending_update_version: String::new(),
         }
@@ -579,7 +595,13 @@ fn config_set(
     // 而那段代码又需要配置，就会在同一线程上把不可重入的 Mutex 锁死。
     let prev_appearance = {
         let g = state.config.lock().unwrap();
-        (g.ball_color.clone(), g.ball_eye_color.clone(), g.ball_size)
+        (
+            g.ball_color.clone(),
+            g.ball_eye_color.clone(),
+            g.ball_size,
+            g.pet_style.clone(),
+            g.pet_id.clone(),
+        )
     };
     let cfg = {
         let mut guard = state.config.lock().unwrap();
@@ -603,7 +625,9 @@ fn config_set(
     // 悬浮球外观：颜色/大小变了就通知主窗口，让它就地换色、改直径（不用重启）
     let appearance_changed = prev_appearance.0 != cfg.ball_color
         || prev_appearance.1 != cfg.ball_eye_color
-        || prev_appearance.2 != cfg.ball_size;
+        || prev_appearance.2 != cfg.ball_size
+        || prev_appearance.3 != cfg.pet_style
+        || prev_appearance.4 != cfg.pet_id;
     if lang_changed {
         // 托盘菜单只就地改文案，绝不重建/替换：Windows 上运行时 tray.set_menu()
         // 会让主线程等消息泵，实测直接把应用卡死（右键菜单是点击时新建的，不受影响）。
@@ -624,6 +648,8 @@ fn config_set(
                         "ballColor": cfg.ball_color,
                         "ballEyeColor": cfg.ball_eye_color,
                         "ballSize": cfg.ball_size,
+                        "petStyle": cfg.pet_style,
+                        "petId": cfg.pet_id,
                     }),
                 );
             }
@@ -1076,6 +1102,9 @@ async fn open_settings_command(app: AppHandle) {    // 未激活不给进设置�
         .title("设置")
         .inner_size(SETTINGS_W, SETTINGS_H)
         .resizable(false)
+        // Windows 上 resizable 和 maximizable 是独立的窗口样式：只关 resizable 时放大按钮
+        // 仍可点，点完会被内容撑大，紧接着 settings_fit 又按 540 宽 + 内容高缩回来。
+        .maximizable(false)
         // 不在这里给 position：builder 收的是逻辑坐标，而 rcWork 是物理像素，
         // 缩放不是 100% 时会先偏一截再被 center_settings 拉回来。窗口在定尺寸前不显示，
         // 位置统一交给 center_settings（物理像素 set_position）处理就够了。

@@ -69,6 +69,299 @@ const ball = EmotionBall.create('#eb-render', {
   zzzScale: 3.0     // 睡眠 zzz 放大 2 倍（64px 小窗下更清晰）
 });
 
+// ===== 宠物主体（外观样式选「宠物」时启用） =====
+// 素材约定：ui/pets/<id>/ 下，1024×1024 统一画布、脚底锚点居中底对齐；
+// 动作视频是带 alpha 通道的 VP9 WebM（体积小、WebView2 硬解），静帧 rest.png 兜底。
+const PET_DISPLAY_SIZE = 160; // 宠物在桌面上的显示边长（CSS px），与球径设置无关
+const PET_IDS = ['cat', 'bichon'];
+// 每个动作由 1~N 段片段顺序组成：[文件名, 是否循环]
+// - 循环片段用「正放+倒放」重编码（key_video.py --pingpong），首尾严格无缝；
+// - 非循环片段播完自动进下一段；链的末尾播完自动回 idle；
+// - 所有片段首尾都是「端坐姿势」，互相切换时在同一帧内硬切（不做透明度混合，避免双曝光残影）。
+const PET_ACTIONS = {
+  idle:  { clips: [['idle.webm', true]] },                             // 待机：呼吸/眨眼/摆尾循环
+  greet: { clips: [['greet.webm', false]] },                           // 点击：抬爪打招呼
+  happy: { clips: [['happy.webm', false]] },                           // 开心（复制成功）
+  sad:   { clips: [['sad.webm', false]] },                             // 失落（复制失败）
+  angry: { clips: [['angry.webm', true]] },                            // 生气（连点三下，循环）
+  yawn:  { clips: [['yawn.webm', false]] },                            // 困（闲置 1'50"）
+  work:  { clips: [['work.webm', true]] },                             // 专注干活（进度环显示时，循环）
+  // 睡觉：先播一次「坐下→趴下蜷成团」进入过渡，再切无缝循环的蜷睡（身体不动、尾巴偶尔一甩）
+  sleep: { clips: [['sleep.webm', false], ['sleep_loop.webm', true]] },
+  // 醒来：蜷睡→抬起头坐起（sleep 倒放），接一个哈欠，最后回待机
+  wake:  { clips: [['wake.webm', false], ['yawn.webm', false]] }
+};
+// 旧表情 id → 宠物动作
+const EMOTION_TO_PET = {
+  '00': 'sleep', // 睡眠
+  '02': 'idle',  // 待机放空
+  '10': 'happy', // 开心
+  '12': 'sad',   // 失落
+  '15': 'yawn',  // 疲惫（困）
+  '21': 'angry'  // 生气
+};
+let petStyle = 'ball';
+let petId = 'cat';
+let petEnabled = false;
+let activePetId = '';
+let petWorking = false;
+let currentMood = '02';
+const petStage = document.getElementById('petStage');
+const petCanvas = document.getElementById('petCanvas');
+const petCtx = petCanvas ? petCanvas.getContext('2d') : null;
+const petVideos = [document.getElementById('petVideoA'), document.getElementById('petVideoB')];
+const petStill = document.getElementById('petStill');
+
+// 宠物播放器：两个隐藏 <video> 做解码源（后台交替播放），唯一可见层是 <canvas>。
+// 每出一帧把「当前活动视频」画到 canvas 上；切换动作只是换绑到新视频，
+// 同一个 canvas 在同一帧内换成新画面——不会两层叠影（残影），也没有两个 video 切显隐的空帧（闪动）。
+// 支持多段动作链（sleep/wake），one-shot 播完自动进下一段或回待机；素材缺失/解码失败退回静帧 rest.webp。
+const PetPlayer = {
+  base: '',
+  active: 0,
+  action: '',   // 逻辑动作名（播放链中保持不变：sleep 第二段仍在播 sleep）
+  seq: 0,
+  pending: null, // 正在加载/等待首帧的目标 video（防止被上一次切换的清理误清）
+  rvfcVideo: null,
+  rvfcId: 0,
+  queue: [],     // 排队等待播放的动作（不打断当前动作，播完这一遍再切）
+  init(id) {
+    const base = 'pets/' + id + '/';
+    if (this.base === base) return;
+    this.stop();
+    this.base = base;
+    const stillUrl = base + 'rest.webp';
+    if (petStill.getAttribute('src') !== stillUrl) petStill.src = stillUrl;
+  },
+  // 把当前活动视频的当前帧画到 canvas（透明底视频直接保留 alpha）
+  present() {
+    const v = petVideos[this.active];
+    if (!petCtx || !v || v.readyState < 2) return;
+    petCtx.clearRect(0, 0, petCanvas.width, petCanvas.height);
+    petCtx.drawImage(v, 0, 0, petCanvas.width, petCanvas.height);
+    petStage.classList.add('video-ready');
+  },
+  // 逐帧回调：只负责把当前帧画到 canvas
+  tickFrame(v) {
+    if (this.rvfcVideo !== v) return;
+    this.present();
+  },
+  // 跟随指定视频逐帧重绘（requestVideoFrameCallback 只在有新帧时回调，24fps 视频不会白跑）
+  bindFrames(v) {
+    this.unbindFrames();
+    if (!v) return;
+    this.rvfcVideo = v;
+    if (typeof v.requestVideoFrameCallback === 'function') {
+      const tick = () => {
+        if (this.rvfcVideo !== v) return;
+        this.tickFrame(v);
+        if (this.rvfcVideo !== v) return;
+        this.rvfcId = v.requestVideoFrameCallback(tick);
+      };
+      this.rvfcId = v.requestVideoFrameCallback(tick);
+    } else {
+      // 兜底：老内核没有逐帧回调时用 ~30fps 定时重绘
+      this.rvfcId = setInterval(() => { if (this.rvfcVideo === v) this.tickFrame(v); }, 33);
+    }
+  },
+  unbindFrames() {
+    const v = this.rvfcVideo;
+    if (v && this.rvfcId) {
+      if (typeof v.cancelVideoFrameCallback === 'function') {
+        try { v.cancelVideoFrameCallback(this.rvfcId); } catch (e) { /* ignore */ }
+      } else {
+        clearInterval(this.rvfcId);
+      }
+    }
+    this.rvfcVideo = null;
+    this.rvfcId = 0;
+  },
+  clearCanvas() {
+    if (petCtx) petCtx.clearRect(0, 0, petCanvas.width, petCanvas.height);
+  },
+  stop() {
+    this.seq++;
+    this.unbindFrames();
+    this.clearCanvas();
+    petVideos.forEach((v) => {
+      v.onplaying = v.oncanplay = v.onended = v.onerror = null;
+      v.pause();
+      v.removeAttribute('src');
+      v.load();
+    });
+    petStage.classList.remove('video-ready');
+    this.action = '';
+    this.pending = null;
+    this.queue.length = 0;
+  },
+  play(name, opts) {
+    opts = opts || {};
+    if (!this.base) return;
+    const key = PET_ACTIONS[name] ? name : 'idle';
+    // 强制重切（切换宠物外观 / 睡醒）：清空队列立即播
+    if (opts.restart) {
+      this.queue.length = 0;
+      this.startAction(key);
+      return;
+    }
+    // 同一逻辑动作正在播（含循环与 chain 中段）：默认不重复触发。
+    // 例外：一次性动作播到一半，队列里又排着别的动作，说明这是新的一次请求（如上一只 happy 还没播完
+    // 又完成了一个任务），要排到队尾接着播，不能丢
+    if (key === this.action) {
+      const clips = PET_ACTIONS[key].clips;
+      const oneShot = !clips[clips.length - 1][1];
+      if (!oneShot || !this.queue.length) return;
+    }
+    // 同一个动作已经在排队：去重，不重复入队（例如多次单击只排一次 greet；
+    // happy/sad 被任务完成和表情事件各报一次也只会播一次）
+    if (this.queue.indexOf(key) >= 0) return;
+    // 待执行队列最多 2 个：继续点/继续来请求时丢掉最早排的那个，只保留最近的意图
+    if (this.queue.length >= 2) this.queue.shift();
+    this.queue.push(key);
+    // 还没开始播、或当前是待机底噪循环：不必等它绕完一圈，立即进入新动作
+    if (!this.action || this.action === 'idle') {
+      this.startAction(this.queue.shift());
+    }
+  },
+  // 开始一个新的逻辑动作（排队出队 / 强制重切都走这里）
+  startAction(key) {
+    this.action = key;
+    this.startClip(key, 0);
+  },
+  // 一次性动作播完：队列里有下一个就接着播；否则按当前状态回落（干活中回 work，其余回 idle）
+  finishAction() {
+    const next = this.queue.shift();
+    if (next) {
+      this.startAction(next);
+      return;
+    }
+    this.startAction(petWorking ? 'work' : 'idle');
+  },
+  startClip(action, idx) {
+    const clips = PET_ACTIONS[action].clips;
+    const clip = clips[idx];
+    if (!clip) {
+      // 链走完：按队列/当前状态接着播
+      this.finishAction();
+      return;
+    }
+    const seq = ++this.seq;
+    const file = clip[0];
+    const loop = !!clip[1];
+    const prev = petVideos[this.active];
+    const nextIdx = this.active === 0 ? 1 : 0;
+    const next = petVideos[nextIdx];
+    this.pending = next;
+    next.oncanplay = next.onplaying = next.onended = next.onerror = null;
+    // 不用原生 loop：播完触发 ended 后才好判断「这一圈结束」，由 onended 决定切走还是原地重播
+    next.loop = false;
+    next.onerror = () => {
+      if (seq !== this.seq) return;
+      if (this.pending === next) this.pending = null;
+      // 该段不可用：链里还有下一段就接着试，否则退回静帧兜底
+      if (idx + 1 < clips.length) {
+        this.startClip(action, idx + 1);
+        return;
+      }
+      // 整条链都失效：清掉逻辑动作与画布、露出静帧；队列里还有动作就继续试下一个
+      this.action = '';
+      this.unbindFrames();
+      this.clearCanvas();
+      petStage.classList.remove('video-ready');
+      if (this.queue.length) this.startAction(this.queue.shift());
+    };
+    next.oncanplay = () => {
+      if (seq !== this.seq) return;
+      const p = next.play();
+      if (p && p.catch) p.catch(() => {});
+    };
+    next.onplaying = () => {
+      if (seq !== this.seq) return;
+      if (this.pending === next) this.pending = null;
+      // 切换动作：从这一帧起 canvas 改画新视频并逐帧跟随；旧视频立即暂停。
+      // canvas 是唯一可见层，不涉及两个 video 的显隐/透明度切换，所以既不闪动也不残影。
+      this.active = nextIdx;
+      this.present();
+      this.bindFrames(next);
+      if (prev !== next) prev.pause();
+      // 旧视频已不参与渲染，稍后释放它的解码器（避免两个解码器同时常驻）
+      setTimeout(() => {
+        if (prev === next) return;
+        // 极快速往返：旧片段又变回当前活动片段 / 正被下一次切换当目标加载，不能清
+        if (prev === petVideos[this.active] || prev === this.pending) return;
+        prev.pause();
+        prev.removeAttribute('src');
+        prev.load();
+      }, 120);
+    };
+    next.onended = () => {
+      if (seq !== this.seq) return;
+      if (loop) {
+        // 循环片段播完这一圈：有排队动作就切下一个；状态不再对得上（如任务已结束 work 还没退场）就纠正；
+        // 否则原地从 0 重播——素材首尾帧一致（正放+倒放重编码），视觉上无缝
+        if (this.queue.length) {
+          this.startAction(this.queue.shift());
+          return;
+        }
+        if (this.action === 'work' && !petWorking) {
+          this.startAction('idle');
+          return;
+        }
+        if (this.action === 'idle' && petWorking) {
+          this.startAction('work');
+          return;
+        }
+        next.currentTime = 0;
+        const p = next.play();
+        if (p && p.catch) p.catch(() => {});
+        return;
+      }
+      // 一次性片段：链里还有下一段就接着播，否则整条动作结束
+      if (idx + 1 < clips.length) this.startClip(action, idx + 1);
+      else this.finishAction();
+    };
+    next.src = this.base + file;
+    if (next.readyState >= 2) {
+      const p = next.play();
+      if (p && p.catch) p.catch(() => {});
+    }
+  }
+};
+
+// 当前应用状态对应的宠物动作（休眠 > 表情 > 干活 > 待机）
+function petActionForState() {
+  if (sleeping) return 'sleep';
+  if (moodActive) return EMOTION_TO_PET[currentMood] || 'idle';
+  if (petWorking) return 'work';
+  return 'idle';
+}
+// 表情清空 / 状态刷新时回到当前状态对应的动作（走队列，不打断正在播的动作）
+function syncPetIdle() {
+  if (petStyle !== 'pet' || !petEnabled) return;
+  PetPlayer.play(petActionForState());
+}
+
+// ===== 任务与宠物的联动 =====
+// 所有工具任务开始时调 petTaskStart()，结束时调 petTaskEnd(result)：
+// true=成功播 happy，false=失败播 sad，null=取消/中止只回待机。
+// 动作请求统一进 PetPlayer 队列：当前动作播完整一遍再切下一个，
+// 所以任务再快，也会先把 work 完整播完再播 happy/sad，不会互相打断。
+let petTaskCount = 0;
+function petTaskStart() {
+  petTaskCount++;
+  petWorking = true;
+  if (petStyle === 'pet' && petEnabled) PetPlayer.play('work');
+}
+function petTaskEnd(result) {
+  if (petTaskCount > 0) petTaskCount--;
+  if (petTaskCount > 0) return; // 还有任务在跑：保持 work 状态
+  petWorking = false;
+  if (petStyle !== 'pet' || !petEnabled) return;
+  if (result === true) PetPlayer.play('happy');
+  else if (result === false) PetPlayer.play('sad');
+  else syncPetIdle();
+}
+
 let expanded = false;
 let downloading = false;
 
@@ -265,9 +558,15 @@ function normalizeBallEyeColor(v) {
   return m ? '#' + m[1].toUpperCase() : '';
 }
 
-// 窗口底部留给球的竖向高度（球 + 上下留白）。所有面板的高度都是「内容 + 这块」算的。
+// 当前主体（球/宠物）在窗口底部的实际显示边长：宠物模式固定 PET_DISPLAY_SIZE，
+// 悬浮球模式跟随设置里的 ballSize
+function bodySize() {
+  return petStyle === 'pet' ? PET_DISPLAY_SIZE : ballSize;
+}
+
+// 窗口底部留给主体的竖向高度（主体 + 上下留白）。所有面板的高度都是「内容 + 这块」算的。
 function ballArea() {
-  return ballSize + 48;
+  return bodySize() + 48;
 }
 
 // 面板实际能用的最大高度：主窗口 620 减去「球 + 留白」后剩下的空间。
@@ -294,14 +593,37 @@ function applyBallAppearance(cfg) {
   // 眼睛颜色单独下发：体色是默认米白时也能只换眼睛，不会连带打开镜面高光
   ball.setEyeColor(eye || null);
 
-  const size = normalizeBallSize(cfg.ballSize != null ? cfg.ballSize : ballSize);
-  if (size === ballSize) return;
-  ballSize = size;
-  document.documentElement.style.setProperty('--ball-size', size + 'px');
-  // 「球 + 四周留白」：右边 22 + 左侧阴影 26 / 下边 24 + 上边 24，都是固定量
-  COLLAPSED_SIZE = [size + 48, size + 48];
-  // 展开态 = 气泡（132 高）+ 球底距 24 + 球 + 间隔 12
-  EXPANDED_SIZE = [264, 168 + size];
+  // 主体样式：悬浮球 / 宠物（旧配置没有该字段时保持悬浮球）
+  if (cfg.petStyle !== undefined) petStyle = cfg.petStyle === 'pet' ? 'pet' : 'ball';
+  if (cfg.petId !== undefined) petId = PET_IDS.indexOf(cfg.petId) >= 0 ? cfg.petId : 'cat';
+
+  ballSize = normalizeBallSize(cfg.ballSize != null ? cfg.ballSize : ballSize);
+
+  // 生效尺寸：宠物模式用固定展示边长（与球径设置无关），悬浮球模式跟随设置里的 ballSize
+  const petOn = petStyle === 'pet';
+  const eff = petOn ? PET_DISPLAY_SIZE : ballSize;
+
+  // 宠物播放器：首次进入 / 换宠物时初始化并播当前状态对应动作；退出宠物模式时停掉解码
+  const petChanged = petId !== activePetId;
+  activePetId = petId;
+  document.body.classList.toggle('pet-mode', petOn);
+  petStage.classList.toggle('hidden', !petOn);
+  if (petOn) {
+    PetPlayer.init(petId);
+    if (!petEnabled || petChanged) {
+      petEnabled = true;
+      PetPlayer.play(petActionForState(), { restart: true });
+    }
+  } else if (petEnabled) {
+    petEnabled = false;
+    PetPlayer.stop();
+  }
+
+  document.documentElement.style.setProperty('--ball-size', eff + 'px');
+  // 「主体 + 四周留白」：右边 22 + 左侧阴影 26 / 下边 24 + 上边 24，都是固定量
+  COLLAPSED_SIZE = [eff + 48, eff + 48];
+  // 展开态 = 气泡（132 高）+ 底距 24 + 主体 + 间隔 12
+  EXPANDED_SIZE = [264, 168 + eff];
   // 区域只能变大不能变小的判断交给 resizeNow：它按传入尺寸直接下发
   if (!expanded && !anyPanelOpen() && !ctxOpen) {
     resizeNow(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
@@ -391,7 +713,7 @@ function collectHitShapes() {
   // hover 时球有 scale(1.06)，补 2px 免得放大后的边缘被裁。
   const ballBox = layoutBox(btn);
   if (ballBox.w >= 2 && ballBox.h >= 2) {
-    const grow = ballHovered ? 2 : 0;
+    const grow = ballHovered && petStyle !== 'pet' ? 2 : 0; // 宠物样式没有 hover 放大，不需要补边
     shapes.push({
       kind: 'rect',
       x: ballBox.x - grow,
@@ -660,6 +982,8 @@ document.addEventListener('mouseup', (e) => {
       wakeUp();
       // 点击自旋一圈：引擎达速后甩出一圈彩带（进行中的自旋不可打断，重复点击自动忽略）
       ball.spin(1);
+      // 宠物样式：单击抬爪打招呼（睡眠刚被唤醒时先播「困」动作，不打断；走队列，不打断正在播的动作）
+      if (petStyle === 'pet' && petEnabled && !waking) PetPlayer.play('greet');
       // 连续点击计数：快速点击三下触发生气表情
       clickCount++;
       clearTimeout(clickTimer);
@@ -1186,8 +1510,9 @@ function scheduleEyeAnim() {
 }
 
 function playEyeAnim() {
-  // 表情展示期间（含睡觉）跳过随机动画，避免互相干扰
-  if (moodActive) { scheduleEyeAnim(); return; }
+  // 表情展示期间（含睡觉）跳过随机动画，避免互相干扰；
+  // 宠物样式没有随机表情对应的动作片段，随机表情只会打断正在播的动画，直接跳过
+  if (moodActive || (petStyle === 'pet' && petEnabled)) { scheduleEyeAnim(); return; }
   showMood(randomOf(RANDOM_EMOTIONS), false, 1600 + Math.random() * 400);
   scheduleEyeAnim();
 }
@@ -1220,14 +1545,26 @@ const IDLE_EMOTION = '02';
 
 function clearMood() {
   ball.setEmotion(IDLE_EMOTION);
+  currentMood = IDLE_EMOTION;
   moodActive = false;
   clearTimeout(moodTimer);
+  syncPetIdle();
 }
 
 function showMood(id, persistent = false, duration) {
-  clearMood();
+  // 不经过 clearMood 回落：避免宠物先闪回待机再切到目标动作
+  clearTimeout(moodTimer);
+  ball.setEmotion(IDLE_EMOTION);
   ball.setEmotion(id);
+  currentMood = id;
   moodActive = true;
+  // 宠物样式：只有映射表里有对应动作的表情才驱动宠物；
+  // 未知表情（随机池/忙碌 32/检索 40 等）不做任何事，避免打断正在播的动画；
+  // waking 期间由 wakeUp 自己播「醒来」链，这里不覆盖
+  if (petStyle === 'pet' && petEnabled && !waking) {
+    const act = EMOTION_TO_PET[id];
+    if (act) PetPlayer.play(act);
+  }
   if (persistent) return; // 持续表情（睡觉）不自动退出，等待点击唤醒
   moodTimer = setTimeout(clearMood, duration || MOOD_DURATION[id] || 2000);
 }
@@ -1248,14 +1585,19 @@ function enterSleep() {
   showMood('00', true); // 睡眠
 }
 
-// 睡眠被唤醒：先进入“困”5 秒，结束后随机表情自然恢复
+// 睡眠被唤醒：宠物样式播「醒来」链（蜷睡→坐起→哈欠→待机，约 9.2 秒）；
+// 球样式仍维持「困 5 秒」。
 function wakeUp() {
   if (!sleeping && !waking) return;
+  const wasSleeping = sleeping;
   sleeping = false;
   waking = true;
+  const petWake = wasSleeping && petStyle === 'pet' && petEnabled;
+  const wakeMs = petWake ? 9200 : MOOD_DURATION['15'];
   clearMood();
-  showMood('15', false, MOOD_DURATION['15']); // 疲惫（困）
-  setTimeout(() => { waking = false; }, MOOD_DURATION['15']);
+  showMood('15', false, wakeMs); // 疲惫（困）
+  if (petWake) PetPlayer.play('wake', { restart: true });
+  setTimeout(() => { waking = false; }, wakeMs);
 }
 
 function resetIdleTimer() {
@@ -1274,6 +1616,8 @@ window.api.onGlobalMouse(({ mx, my, wx, wy }) => {
     const dpr = window.devicePixelRatio || 1;
     ctxPointerTick((mx - wx) / dpr, (my - wy) / dpr);
   }
+  // 宠物样式不做鼠标跟随：视频是完整动作片段，逐帧位移会打断/干扰正在播的动画
+  if (petStyle === 'pet') return;
   // 生气表情时取消瞳孔跟随（愤怒的眼神固定）
   if (ball.emotionId === '21') { ball.clearGaze(); return; }
   const rect = btn.getBoundingClientRect();
@@ -1396,6 +1740,7 @@ window.api.onProgress(({ received, total, filename }) => {
 
 async function doDownload(url) {
   downloading = true;
+  petTaskStart();
   progressWrap.classList.remove('hidden');
   progressFill.style.width = '0%';
   progressText.textContent = T('input.connecting');
@@ -1403,6 +1748,7 @@ async function doDownload(url) {
 
   const result = await window.api.startDownload(url);
   downloading = false;
+  petTaskEnd(!!(result && result.ok));
 
   if (result.ok) {
     progressFill.style.width = '100%';
@@ -1990,6 +2336,8 @@ function showRing(percent) {
   ballProgress.classList.remove('hidden');
   ballPctPill.classList.remove('hidden');
   updateRing(percent);
+  // 所有带进度环的任务都进宠物队列播 work（不打断上一个动作，也不被睡觉/表情吞掉）
+  petTaskStart();
 }
 
 function updateRing(percent) {
@@ -1999,10 +2347,13 @@ function updateRing(percent) {
   ballPct.textContent = `${Math.round(pct)}%`;
 }
 
-function hideRing() {
+// result: true=成功、false=失败、null=取消/中止（不播 happy/sad，只回待机）
+// 不传参数（如 catch 里先收环、随后统一走 onXDone）时不动宠物状态，避免重复结算
+function hideRing(result) {
   ballProgress.classList.add('hidden');
   ballPctPill.classList.add('hidden');
   updateRing(0);
+  if (arguments.length > 0) petTaskEnd(result);
 }
 
 // 某些链路没有中间进度（PDF→DOCX 在 sidecar 里一次跑完，只在结束时出结果），
@@ -2074,10 +2425,11 @@ function onDocsProgress(payload) {
 }
 
 function onDocsDone(payload) {
+  const ok = !!(payload && payload.ok);
   docs.running = false;
   disarmDocsQuiet();
   docs.outputs = (payload && payload.outputs) || [];
-  hideRing();
+  hideRing(ok);
   // 这一批已经结束：把它们从已上传列表里摘掉，再次打开面板从「选择文件」开始，
   // 不会把上一批文件带回来。结果仍留在 docs.outputs 里给完成页展示。
   docs.files = docs.files.filter((f) => !(docs.batch || []).includes(f.path));
@@ -2488,7 +2840,7 @@ function onFaceDone(payload) {
   const ok = !!(payload && payload.ok);
   face.running = false;
   disarmFaceQuiet();
-  hideRing();
+  hideRing(ok);
   face.outputs = (payload && payload.outputs) || [];
   face.stage = 'done';
 
@@ -2877,7 +3229,7 @@ function onAlbumDone(payload) {
   const ok = !!(payload && payload.ok);
   album.running = false;
   disarmAlbumQuiet();
-  hideRing();
+  hideRing(ok);
   album.outputs = (payload && payload.outputs) || [];
   album.stage = 'done';
 
@@ -3180,7 +3532,7 @@ function onIdcardDone(payload) {
   const ok = !!(payload && payload.ok);
   idcard.running = false;
   disarmIdcardQuiet();
-  hideRing();
+  hideRing(ok);
   idcard.outputs = (payload && payload.outputs) || [];
   idcard.stage = 'done';
 
@@ -3468,7 +3820,7 @@ function onRailDone(payload) {
   const ok = !!(payload && payload.ok);
   rail.running = false;
   disarmRailQuiet();
-  hideRing();
+  hideRing(ok);
   rail.outputs = (payload && payload.outputs) || [];
   rail.stage = 'done';
 
@@ -3777,7 +4129,7 @@ function onDdProgress(payload) {
 function onDdDone(payload) {
   const ok = !!(payload && payload.ok);
   dd.running = false;
-  hideRing();
+  hideRing(ok);
   dd.outputs = (payload && payload.outputs) || [];
   dd.stage = 'done';
 
@@ -4122,7 +4474,7 @@ function onIpProgress(payload) {
 function onIpDone(payload) {
   const ok = !!(payload && payload.ok);
   ip.running = false;
-  hideRing();
+  hideRing(ok);
   ip.outputs = (payload && payload.outputs) || [];
   ip.stage = 'done';
 
@@ -4383,7 +4735,7 @@ function onRoomProgress(payload) {
 function onRoomDone(payload) {
   const ok = !!(payload && payload.ok);
   room.running = false;
-  hideRing();
+  hideRing(ok);
   room.outputs = (payload && payload.outputs) || [];
   room.stage = 'done';
 
@@ -4678,7 +5030,7 @@ function onExDone(payload) {
   const ok = !!(payload && payload.ok);
   const p = payload || {};
   exState.running = false;
-  hideRing();
+  hideRing(ok ? (p.canceled ? null : true) : false);
   exState.stage = 'done';
   if (p.zip) exState.zip = p.zip;
   if (p.dir) exState.dir = p.dir;
@@ -5201,7 +5553,7 @@ function onWmDone(payload) {
   const ok = !!(payload && payload.ok);
   wm.running = false;
   disarmWmQuiet();
-  hideRing();
+  hideRing(ok);
   wm.outputs = (payload && payload.outputs) || [];
   wm.stage = 'done';
 
@@ -5731,6 +6083,7 @@ async function startFsSearch() {
   fs.fail = '';
   renderFs();
   await fsLayout();
+  petTaskStart();
 
   try {
     await invoke('fs_search', {
@@ -5746,6 +6099,7 @@ async function startFsSearch() {
     fs.running = false;
     fs.done = true;
     fs.fail = T('fs.failed', { err: String(err) });
+    petTaskEnd(false);
     renderFs();
     await fsLayout();
   }
@@ -5834,6 +6188,7 @@ function onFsDone(payload) {
   fs.errors = (payload && Array.isArray(payload.errors)) ? payload.errors : [];
   fs.scanned = Number(payload && payload.scanned) || fs.scanned;
   fs.elapsedMs = Number(payload && payload.elapsedMs) || fs.elapsedMs;
+  petTaskEnd(fs.canceled ? null : true);
 
   // 用户中途收了气泡：只在球边提示结果数量，不强行弹回面板
   if (!fs.open) {
@@ -6189,6 +6544,7 @@ async function startShred() {
   shred.lastTotal = 0;
   renderShred();
   await shredLayout();
+  petTaskStart();
   try {
     await invoke('shred_start', {
       req: { paths: shred.paths, killLocks: !!shredKillLocks.checked },
@@ -6196,6 +6552,7 @@ async function startShred() {
   } catch (err) {
     shred.running = false;
     shred.stage = 'confirm';
+    petTaskEnd(false);
     renderShred();
     await shredLayout();
     showMsg(T('shred.failedToast', { err: String(err) }), 2600);
@@ -6238,6 +6595,7 @@ function onShredDone(payload) {
   shred.stage = 'done';
   shred.percent = 100;
   const s = payload || {};
+  petTaskEnd(s.canceled ? null : ((Number(s.failed) || 0) > 0 ? false : true));
   if (!shred.open) {
     if (s.canceled) showMsg(T('shred.canceled'), 2600);
     else showMsg(T('shred.doneToast', { files: Number(s.okFiles) || 0, size: shredSize(s.freed) }), 2600);
@@ -6845,17 +7203,21 @@ async function trRunText() {
   trState.running = true;
   trState.text = '';
   trState.err = '';
+  petTaskStart();
   trRender();
   await trLayout();
+  let petOk = false;
   try {
     const r = await invoke('tr_text', { text, to: trState.to });
     if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.noResult'));
     if (!r.text) throw new Error(T('tr.noResult'));
     trState.text = r.text;
+    petOk = true;
   } catch (err) {
     trState.err = String(err && err.message ? err.message : err);
   } finally {
     trState.running = false;
+    petTaskEnd(petOk);
     trRender();
     await trLayout();
   }
@@ -6897,8 +7259,10 @@ async function trRunDoc() {
   trState.err = '';
   trState.donePath = '';
   trState.progress = 8;
+  petTaskStart();
   trRender();
   await trLayout();
+  let petOk = false;
   try {
     const r = await invoke('tr_doc', { path: trState.docPath, to: trState.to });
     if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.fail'));
@@ -6906,10 +7270,12 @@ async function trRunDoc() {
     trState.progress = 12;
     trRender();
     await trPoll(String(r.requestId));
+    petOk = trState.progress >= 100 && !trState.err;
   } catch (err) {
     trState.err = String(err && err.message ? err.message : err);
   } finally {
     trState.running = false;
+    petTaskEnd(petOk);
     trRender();
     await trLayout();
   }

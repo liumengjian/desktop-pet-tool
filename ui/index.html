@@ -771,6 +771,14 @@
   <div id="floatButton" class="float-button">
     <button id="miniClose" class="mini-close" data-i18n-title="common.close" title="关闭">×</button>
     <div id="eb-render"></div>
+    <!-- 宠物主体（样式=宠物时显示）：两个隐藏 <video> 当解码源，唯一可见层是 <canvas> 逐帧呈现。
+         切换动作时只换「下一帧画哪个源」，同一个 canvas 原子替换，不闪动也不叠影；静帧 rest.webp 兜底 -->
+    <div id="petStage" class="pet-stage hidden" aria-hidden="true">
+      <canvas id="petCanvas" class="pet-canvas" width="512" height="512"></canvas>
+      <img id="petStill" class="pet-still" src="pets/cat/rest.webp" alt="" draggable="false">
+      <video id="petVideoA" class="pet-source" muted playsinline preload="auto"></video>
+      <video id="petVideoB" class="pet-source" muted playsinline preload="auto"></video>
+    </div>
   </div>
 
   <!-- 球体外圈的进度环 + 球下方百分比胶囊：文档任务进行中显示 -->
