@@ -493,6 +493,7 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   margin-top: 8px;
   min-height: 13px;
 }
+.docs-hint.err { color: #d9534f; }
 
 .docs-actions {
   display: flex;
@@ -1177,6 +1178,15 @@ body.panel-open .float-button.hovered:active { cursor: default; }
   margin: 5px 8px;
   background: #eceef1;
 }
+
+/* 纯展示条目（如「有效期」）：不可点，不参与悬浮高亮 */
+.ctx-item.disabled {
+  color: #8a8f98;
+  cursor: default;
+}
+.ctx-item.disabled:hover { background: transparent; color: #8a8f98; }
+.ctx-item.disabled .ctx-icon,
+.ctx-item.disabled:hover .ctx-icon { color: #8a8f98; }
 
 /* 退出这种破坏性条目：红色文字，悬浮时浅红底 */
 .ctx-item.danger { color: #d9534f; }

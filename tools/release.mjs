@@ -16,7 +16,7 @@
 import { createHash, createHmac } from 'node:crypto';
 import { createReadStream, existsSync, readFileSync, statSync, writeFileSync, mkdirSync, copyFileSync, rmSync } from 'node:fs';
 import { request } from 'node:https';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { homedir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -359,17 +359,24 @@ const firstPublish = await new Promise((resolve) => {
 });
 
 const coscliOk = spawnSync('coscli --version', { shell: true, stdio: 'ignore' }).status === 0;
+// 签名、安装包、手动下载副本互不依赖，可并行上传（两个 52MB 各 35s 串行太慢）；
+// 清单必须最后传，否则客户端可能拿到指向还没传完的安装包的清单。
+const manifestObj = objects[objects.length - 1];
+const payloadObjs = objects.slice(0, -1);
 if (coscliOk) {
     info('[4/4] 用 coscli 上传');
-    for (const o of objects) {
+    const coscliPut = (o) => new Promise((resolve, reject) => {
         console.log(`      -> ${o.key}`);
-        const r = spawnSync(`coscli cp "${o.local}" "cos://${BUCKET}/${o.key}" --endpoint cos.${REGION}.myqcloud.com`, { shell: true, stdio: 'inherit' });
-        if (r.status !== 0) throw new Error(`上传失败：${o.key}`);
-    }
+        const p = spawn(`coscli cp "${o.local}" "cos://${BUCKET}/${o.key}" --endpoint cos.${REGION}.myqcloud.com`, { shell: true, stdio: 'inherit' });
+        p.on('error', reject);
+        p.on('exit', (code) => (code === 0 ? resolve() : reject(new Error(`上传失败：${o.key}（退出码 ${code}）`))));
+    });
+    await Promise.all(payloadObjs.map(coscliPut));
+    await coscliPut(manifestObj);
 } else {
     info('[4/4] 直连 COS 上传');
     const cred = await loadCredential();
-    for (const o of objects) {
+    const cosPutChecked = async (o) => {
         const mb = (statSync(o.local).size / 1024 / 1024).toFixed(2);
         process.stdout.write(`      ${o.label}  ${mb} MB ... `);
         const res = await cosPut(cred, o);
@@ -379,7 +386,9 @@ if (coscliOk) {
                 + '（403 多为密钥或桶权限问题；也可装 coscli，或手动上传）');
         }
         console.log('OK');
-    }
+    };
+    await Promise.all(payloadObjs.map(cosPutChecked));
+    await cosPutChecked(manifestObj);
 }
 
 // 四个对象都传上去了，版本号必须留住，不能再回滚

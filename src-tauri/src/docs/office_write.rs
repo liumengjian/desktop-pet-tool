@@ -103,6 +103,108 @@ pub fn text_content_to_docx(
         body.push_str(&docx_paragraph(line, 0));
     }
 
+    write_minimal_docx(body, dst)
+}
+
+/// 结构块 → DOCX：段落保留，表格写成真正的 Word 表格（w:tbl），
+/// 单元格内的换行保留为格内多段，供下游按表格结构读取（如分房表信息提取）。
+pub fn blocks_to_docx(
+    blocks: &[super::text_ops::Block],
+    dst: &Path,
+    cancelled: &dyn Fn() -> bool,
+) -> Result<(), String> {
+    use super::text_ops::Block;
+    let mut body = String::new();
+    for block in blocks {
+        if cancelled() {
+            return Err("已取消".to_string());
+        }
+        match block {
+            Block::Heading(level, text) => body.push_str(&docx_paragraph(text, *level)),
+            Block::Para(text) => body.push_str(&docx_paragraph(text, 0)),
+            Block::Item(text) => body.push_str(&docx_paragraph(&format!("· {}", text), 0)),
+            Block::Table(rows) => {
+                if !rows.is_empty() {
+                    body.push_str(&docx_simple_table(rows));
+                }
+            }
+        }
+    }
+    write_minimal_docx(body, dst)
+}
+
+/// 简单网格表格：首行表头加粗，单元格内多行按多段写。
+fn docx_simple_table(rows: &[Vec<String>]) -> String {
+    let cols = rows.iter().map(|r| r.len()).max().unwrap_or(1).max(1);
+    let total_width = 10466usize; // A4 正文宽度（twips）
+    let mut weights = vec![6usize; cols];
+    for row in rows {
+        for (j, cell) in row.iter().enumerate() {
+            if j >= cols {
+                break;
+            }
+            let longest = cell.lines().map(|l| l.chars().count()).max().unwrap_or(0);
+            weights[j] = weights[j].max(longest.min(30));
+        }
+    }
+    let sum: usize = weights.iter().sum::<usize>().max(1);
+    let widths: Vec<usize> = weights
+        .iter()
+        .map(|w| ((*w as f32 / sum as f32) * total_width as f32).max(600.0) as usize)
+        .collect();
+    let mut out = String::new();
+    out.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"0\" w:type=\"auto\"/><w:tblBorders>");
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        out.push_str(&format!(
+            "<w:{} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"808080\"/>",
+            side
+        ));
+    }
+    out.push_str(
+        "</w:tblBorders><w:tblCellMar>\
+         <w:top w:w=\"40\" w:type=\"dxa\"/><w:left w:w=\"80\" w:type=\"dxa\"/>\
+         <w:bottom w:w=\"40\" w:type=\"dxa\"/><w:right w:w=\"80\" w:type=\"dxa\"/>\
+         </w:tblCellMar></w:tblPr><w:tblGrid>",
+    );
+    for w in &widths {
+        out.push_str(&format!("<w:gridCol w:w=\"{}\"/>", w));
+    }
+    out.push_str("</w:tblGrid>");
+    for (row_index, row) in rows.iter().enumerate() {
+        out.push_str("<w:tr>");
+        for j in 0..cols {
+            let text = row.get(j).map(|s| s.as_str()).unwrap_or("");
+            out.push_str(&format!(
+                "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/></w:tcPr>",
+                widths[j]
+            ));
+            let lines: Vec<&str> = text.split('\n').collect();
+            for line in lines {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    out.push_str("<w:p/>");
+                } else if row_index == 0 {
+                    out.push_str(&format!(
+                        "<w:p><w:r><w:rPr><w:b/></w:rPr><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        escape_xml(trimmed)
+                    ));
+                } else {
+                    out.push_str(&format!(
+                        "<w:p><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+                        escape_xml(trimmed)
+                    ));
+                }
+            }
+            out.push_str("</w:tc>");
+        }
+        out.push_str("</w:tr>");
+    }
+    // Word 要求表格后面紧跟一个段落，否则文档结构不完整
+    out.push_str("</w:tbl><w:p/>");
+    out
+}
+
+fn write_minimal_docx(body: String, dst: &Path) -> Result<(), String> {
     let document = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <w:document xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"><w:body>{}\

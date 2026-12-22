@@ -1963,6 +1963,7 @@ fn build_tray_menu(app: &AppHandle, cfg: &Config) -> tauri::Result<Menu<tauri::W
 /// 组装给前端，点击后再回到 `dispatch_menu_id` 执行，和托盘原生菜单共用一份逻辑。
 ///
 /// kind：item = 可点条目，group = 带子菜单的分组行，sep = 分隔线
+/// disabled = 仅展示、不可点的条目（如「有效期」）
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct MenuEntry {
@@ -1972,6 +1973,7 @@ struct MenuEntry {
     kind: String,
     checked: bool,
     danger: bool,
+    disabled: bool,
     children: Vec<MenuEntry>,
 }
 
@@ -1983,6 +1985,7 @@ fn menu_item(id: &str, label: String, icon: &str) -> MenuEntry {
         kind: "item".to_string(),
         checked: false,
         danger: false,
+        disabled: false,
         children: Vec::new(),
     }
 }
@@ -2003,6 +2006,7 @@ fn menu_sep() -> MenuEntry {
         kind: "sep".to_string(),
         checked: false,
         danger: false,
+        disabled: false,
         children: Vec::new(),
     }
 }
@@ -2128,6 +2132,16 @@ fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
         i18n::t("检查更新", "Check for updates"),
         "update",
     ));
+    // 有效期：紧跟「检查更新」下方，纯展示不可点；定期授权显示剩余天数，永久授权显示「永久」
+    if let Some(left) = license::validity_text(&app.state::<license::LicenseState>()) {
+        let mut validity = menu_item(
+            "validity",
+            format!("{}{}", i18n::t("有效期：", "Validity: "), left),
+            "validity",
+        );
+        validity.disabled = true;
+        root.push(validity);
+    }
     root.push(menu_item("settings", i18n::t("设置", "Settings"), "settings"));
     let mut quit = menu_item("quit", i18n::t("退出", "Quit"), "quit");
     quit.danger = true;

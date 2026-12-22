@@ -773,15 +773,6 @@ fn build_items(
             if ys.len() < 2 {
                 continue;
             }
-        if std::env::var("DOCS_DEBUG").is_ok() {
-            eprintln!(
-                "[grid] ys={:?} x={:.1}..{:.1}",
-                ys.iter().map(|y| (*y * 10.0).round() / 10.0).collect::<Vec<f32>>(),
-                grid.x0,
-                grid.x1
-            );
-        }
-
         // 收集落在表格范围内的文字
         let inside: Vec<&Frag> = frags
             .iter()
@@ -801,34 +792,53 @@ fn build_items(
 
         let row_count = ys.len() - 1;
 
-        // 列起点优先用表格框线里的竖线：只取与这张表纵向区间重叠、且贯穿多行的竖线，
-        // 单元格内部的零散竖线会被频次过滤掉。
-        let mut vxs: Vec<f32> = rects
+        // 列起点优先用表格框线里的竖线：按 x 归组后看纵向覆盖长度，
+        // 兼容竖线被切成多段（Excel 导出的 PDF 常见），也能过滤掉单元格里的零散短线。
+        let top_y = ys[0];
+        let bottom_y = ys.last().copied().unwrap_or(top_y);
+        let table_h = (top_y - bottom_y).max(1.0);
+        let mut vrects: Vec<(f32, f32, f32)> = rects
             .iter()
-            .filter(|r| (r.x1 - r.x0) <= 2.5 && (r.y1 - r.y0) >= 6.0)
+            .filter(|r| (r.x1 - r.x0) <= 2.5 && (r.y1 - r.y0) >= 4.0)
             .filter(|r| r.x0 >= grid.x0 - 2.0 && r.x0 <= grid.x1 + 2.0)
-            .filter(|r| {
-                r.y1 >= ys.last().copied().unwrap_or(-1e9) - 2.0 && r.y0 <= ys[0] + 2.0
-            })
-            .map(|r| r.x0)
+            .filter(|r| r.y1 >= bottom_y - 2.0 && r.y0 <= top_y + 2.0)
+            .map(|r| (r.x0, r.y0.max(bottom_y), r.y1.min(top_y)))
             .collect();
-        vxs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let mut groups: Vec<(f32, usize)> = Vec::new();
-        for x in vxs {
-            if let Some(last) = groups.last_mut() {
+        vrects.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        let mut vlines: Vec<(f32, Vec<(f32, f32)>)> = Vec::new();
+        for (x, y0, y1) in vrects {
+            if let Some(last) = vlines.last_mut() {
                 if (x - last.0).abs() <= 3.0 {
-                    last.1 += 1;
+                    last.1.push((y0, y1));
                     continue;
                 }
             }
-            groups.push((x, 1));
+            vlines.push((x, vec![(y0, y1)]));
         }
-        let need = (row_count / 3).max(1);
-        let mut cols: Vec<f32> = groups
-            .iter()
-            .filter(|(_, count)| *count >= need)
-            .map(|(x, _)| *x)
-            .collect();
+        let mut cols: Vec<f32> = Vec::new();
+        for (x, mut segs) in vlines {
+            segs.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+            let mut cover = 0.0f32;
+            let mut cur: Option<(f32, f32)> = None;
+            for (y0, y1) in segs {
+                match cur {
+                    Some((a, b)) if y0 <= b + 0.5 => cur = Some((a, b.max(y1))),
+                    Some((a, b)) => {
+                        cover += (b - a).max(0.0);
+                        cur = Some((y0, y1));
+                    }
+                    None => cur = Some((y0, y1)),
+                }
+            }
+            if let Some((a, b)) = cur {
+                cover += (b - a).max(0.0);
+            }
+            // 至少贯穿三成行高才算一条列线（整张表的满高竖线、或被分段的满高竖线都算），
+            // 阈值和旧逻辑「贯穿约 1/3 行数」接近，避免影响老 PDF 的列切分
+            if cover >= table_h * 0.3 {
+                cols.push(x);
+            }
+        }
         // 表格外框和格线常常只差十来个点，会多切出一列空列；靠得这么近的取内侧那条
         let mut merged: Vec<f32> = Vec::new();
         for x in cols {
@@ -845,6 +855,14 @@ fn build_items(
         if from_lines {
             // 最后一条竖线是右边框，不是新列的起点
             cols.pop();
+            // 页面裁剪框有时比右边框更靠右，pop 完会多出一列空列；没有文字落入的空列直接删掉
+            while cols.len() > 1 {
+                let last = *cols.last().unwrap();
+                if inside.iter().any(|f| f.x >= last - 1.5) {
+                    break;
+                }
+                cols.pop();
+            }
         } else {
             // 没有竖线（或框线是描边画出来的）时，退回用文字起点，要求同一个 x 至少出现在两行
             let mut starts: Vec<f32> = Vec::new();

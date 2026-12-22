@@ -23,9 +23,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::docs::zip_min::read_zip;
 use parse::{build_table, collect_guests, DepDate};
 
-/// 收三种来源：docx（OOXML 表格）、doc（OLE 文本流 0x07 切行列 / 网页版 HTML）、
-/// pdf（PDF 里的表格线还原单元格）。三者都归到同一套「表 → 行 → 格子」。
-pub const DOC_EXTS: &[&str] = &["docx", "doc", "pdf"];
+/// 实际支持解析的格式：docx（OOXML 表格）、pdf（表格线还原单元格）。
+/// 旧版 .doc 不再直接解析，选到 .doc 时提示用户先转成 .docx。
+pub const DOC_EXTS: &[&str] = &["docx", "pdf"];
+/// 文件选择框里仍保留 .doc：用户点到 .doc 时要能给出明确提示，而不是文件选不了/选了没反应。
+const PICK_EXTS: &[&str] = &["docx", "doc", "pdf"];
 
 #[derive(Default)]
 pub struct RoomListState {
@@ -248,17 +250,30 @@ fn document_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
     if head.is_empty() {
         return Err(tr("文件是空的", "Empty file"));
     }
+    if ext_of(path) == "doc" {
+        return Err(tr(
+            "不支持 .doc 文件，请先转换成 .docx 后再提取",
+            "Legacy .doc is not supported; convert it to .docx first",
+        ));
+    }
     if head.starts_with(b"%PDF") {
         return pdf_tables(path);
     }
     if head.starts_with(b"PK\x03\x04") {
         let xml = docx_xml(path)?;
-        return Ok(crate::docs::text_ops::docx_table_cells(&xml));
+        let tables = crate::docs::text_ops::docx_table_cells(&xml);
+        if !tables.is_empty() {
+            return Ok(tables);
+        }
+        // 老版本「文件格式转换」把 .doc 表格拍平成 “a | b | c” 的普通段落，没有 w:tbl；
+        // 按段落还原行列，避免这类 docx 直接报「没读到客人信息」。
+        let lines = crate::docs::text_ops::docx_paragraph_lines(&xml);
+        return Ok(parse::tables_from_flat_paragraphs(&lines));
     }
     if head.starts_with(b"{\\rtf") {
         return Err(tr(
-            "这是 RTF 文档，请用 Word/WPS 另存为 .doc 或 .docx",
-            "This is an RTF file; save it as .doc or .docx first",
+            "这是 RTF 文档，请用 Word/WPS 另存为 .docx 后再提取",
+            "This is an RTF file; save it as .docx first",
         ));
     }
     if parse::looks_html(&head) {
@@ -356,10 +371,10 @@ pub async fn room_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
     crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let label = tr("分房表（Word / PDF）", "Rooming list (Word / PDF)");
+        let label = tr("分房表（Word .docx / PDF）", "Rooming list (.docx / PDF)");
         app.dialog()
             .file()
-            .add_filter(label.as_str(), DOC_EXTS)
+            .add_filter(label.as_str(), PICK_EXTS)
             .set_title(tr("选择分房表文档", "Choose rooming list"))
             .blocking_pick_files()
     })
@@ -405,14 +420,37 @@ pub async fn room_start(
             "An extraction task is already running",
         ));
     }
-    let valid: Vec<String> = job
-        .files
-        .into_iter()
-        .filter(|p| {
-            let pp = Path::new(p);
-            pp.is_file() && supported(&ext_of(pp))
-        })
-        .collect();
+    let mut legacy_docs: Vec<String> = Vec::new();
+    let mut valid: Vec<String> = Vec::new();
+    for file in job.files {
+        let pp = Path::new(&file);
+        if !pp.is_file() {
+            continue;
+        }
+        let ext = ext_of(pp);
+        if ext == "doc" {
+            legacy_docs.push(
+                pp.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            );
+            continue;
+        }
+        if supported(&ext) {
+            valid.push(file);
+        }
+    }
+    if !legacy_docs.is_empty() {
+        state.running.store(false, Ordering::SeqCst);
+        return Err(format!(
+            "{}：{}",
+            legacy_docs.join("、"),
+            tr(
+                "不支持 .doc 文件，请先转换成 .docx 后再提取",
+                "Legacy .doc is not supported; convert it to .docx first"
+            )
+        ));
+    }
     if valid.is_empty() {
         state.running.store(false, Ordering::SeqCst);
         return Err(tr(

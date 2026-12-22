@@ -533,12 +533,7 @@ pub fn convert_blocks(
             .map_err(|e| format!("写入失败: {}", e)),
         "html" => std::fs::write(dst, blocks_to_html(&title, blocks))
             .map_err(|e| format!("写入失败: {}", e)),
-        "docx" => office_write::text_content_to_docx(
-            &blocks_to_plain(blocks, true),
-            true,
-            dst,
-            cancelled,
-        ),
+        "docx" => office_write::blocks_to_docx(blocks, dst, cancelled),
         "csv" => {
             let rows = tables_of(blocks);
             if rows.is_empty() {

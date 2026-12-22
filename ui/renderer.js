@@ -1126,6 +1126,7 @@ const CTX_ICONS = {
   clean: '<path d="M14.5 4.5 9.2 9.8"/><path d="M8.8 8.9 5.6 12.1l2.9 2.9 3.2-3.2Z"/><path d="M5.6 12.1 3.5 16.5l4.4-2.1"/>',
   autostart: '<path d="M10 3.5v6.2"/><path d="M6.6 6.1a5.1 5.1 0 1 0 6.8 0"/>',
   update: '<circle cx="10" cy="10" r="6.6"/><path d="M10 13.4V6.8"/><path d="M7.3 9.5 10 6.8l2.7 2.7"/>',
+  validity: '<circle cx="10" cy="10" r="6.5"/><path d="M10 6.2V10l2.6 1.6"/>',
   settings: '<path d="M3.5 7h13M3.5 13h13"/><circle cx="7.5" cy="7" r="1.9"/><circle cx="12.5" cy="13" r="1.9"/>',
   quit: '<path d="M12.4 6.4V5.2A1.7 1.7 0 0 0 10.7 3.5H5.2A1.7 1.7 0 0 0 3.5 5.2v9.6a1.7 1.7 0 0 0 1.7 1.7h5.5a1.7 1.7 0 0 0 1.7-1.7v-1.2"/><path d="M9.6 10h7.1M14.2 7.4 16.8 10l-2.6 2.6"/>',
   admin: '<path d="M10 3.2 4.7 5.3v4.4c0 3.3 2.2 5.9 5.3 7.1 3.1-1.2 5.3-3.8 5.3-7.1V5.3Z"/><path d="M7.7 9.9l1.7 1.7 3-3"/>',
@@ -1167,6 +1168,7 @@ function ctxBuildRow(entry) {
 
   if (entry.checked) row.classList.add('checked');
   if (entry.danger) row.classList.add('danger');
+  if (entry.disabled) row.classList.add('disabled');
   row.innerHTML = `<span class="ctx-icon">${ctxIcon(entry.icon)}</span>`
     + '<span class="ctx-label"></span>'
     + (entry.kind === 'group'
@@ -1193,6 +1195,8 @@ function ctxBuildRow(entry) {
   });
   row.addEventListener('click', (e) => {
     e.stopPropagation();
+    // 纯展示条目（如「有效期」）不触发任何动作
+    if (entry.disabled) return;
     if (entry.kind === 'group') {
       ctxShowSub(row, entry);
       return;
@@ -4674,6 +4678,7 @@ function renderRoom() {
   roomStart.disabled = room.running || !room.items.length;
 
   if (showChoose) {
+    roomHint.classList.remove('err');
     if (!room.items.length) {
       roomHint.textContent = T('room.hintEmpty');
     } else {
@@ -4687,8 +4692,12 @@ async function pickRoom() {
   try {
     const picked = await invoke('room_pick');
     let added = 0;
+    let hasDoc = false;
     picked.forEach((f) => {
-      if (!f.ok) return;
+      if (!f.ok) {
+        if (/\.doc$/i.test(f.name || '')) hasDoc = true;
+        return;
+      }
       if (room.items.some((x) => x.path === f.path)) return;
       room.items.push({ path: f.path, name: f.name, sizeLabel: f.sizeLabel });
       added += 1;
@@ -4697,14 +4706,22 @@ async function pickRoom() {
     room.open = true;
     room.stage = 'choose';
     renderRoom();
-    if (!added && picked.length) roomHint.textContent = T('room.notSupported');
+    if (hasDoc) {
+      roomHint.textContent = T('room.docNotSupported');
+      roomHint.classList.add('err');
+    } else if (!added && picked.length) {
+      roomHint.textContent = T('room.notSupported');
+      roomHint.classList.add('err');
+    }
     await roomLayout();
   } catch (err) {
     await hideOtherToolBubbles('room');
     room.open = true;
-    roomHint.textContent = T('room.pickFailed', { err });
-    roomHint.classList.remove('hidden');
+    room.stage = 'choose';
     renderRoom();
+    roomHint.textContent = T('room.pickFailed', { err });
+    roomHint.classList.add('err');
+    roomHint.classList.remove('hidden');
     await roomLayout();
   } finally {
     roomPickerOpen = false;

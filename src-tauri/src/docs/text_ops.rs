@@ -317,6 +317,16 @@ pub(crate) fn docx_table_cells(xml: &str) -> Vec<Vec<Vec<String>>> {
         .collect()
 }
 
+/// 文档里所有非空段落的纯文本（不含表格内部段落）。给「整篇被拍平成普通段落」的
+/// docx 兜底读取用。
+pub(crate) fn docx_paragraph_lines(xml: &str) -> Vec<String> {
+    blocks(xml, "<w:p", "</w:p>")
+        .into_iter()
+        .map(|body| runs_text(body).trim().to_string())
+        .filter(|line| !line.is_empty())
+        .collect()
+}
+
 fn docx_blocks(xml: &str) -> Vec<Block> {
     let (clean, tables) = split_tables(xml);
     let mut out = Vec::new();

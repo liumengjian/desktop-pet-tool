@@ -417,6 +417,27 @@ fn set_mode(app: &AppHandle, m: LicenseMode) {
     let _ = app.emit("license-changed", ());
 }
 
+/// 授权有效期文案（右键菜单展示用）：永久有效返回「永久」，
+/// 定期授权按可信时间算剩余天数（向上取整，不足 1 天记 1 天）。
+/// 未激活 / 已到期返回 None。
+pub fn validity_text(state: &LicenseState) -> Option<String> {
+    match mode(state) {
+        LicenseMode::Valid(info) => Some(match info.expires_at {
+            None => crate::i18n::t("永久", "Permanent"),
+            Some(ea) => {
+                let left = (ea - clock::trusted_now(&info.fp)).max(0);
+                let days = (left + 86_399) / 86_400;
+                if crate::i18n::is_en() {
+                    format!("{} day(s) left", days)
+                } else {
+                    format!("剩余 {} 天", days)
+                }
+            }
+        }),
+        _ => None,
+    }
+}
+
 /// 到期提示文案（带本地到期日期）
 pub fn expired_reason(info: &LicInfo) -> String {
     let date = info

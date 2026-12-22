@@ -1,6 +1,6 @@
 [package]
 name = "desktop-pet-tool"
-version = "1.0.12"
+version = "1.0.13"
 description = "desktop-pet-tool"
 edition = "2021"
 rust-version = "1.77"
@@ -36,8 +36,9 @@ encoding_rs = "0.8"
 cfb = "0.14"
 
 [profile.release]
-codegen-units = 1
-lto = true
+# 发版耗时优化：fat LTO + 单 codegen-unit 每次发版要编译 10 分钟；
+# 改成 thin LTO + 默认并行 codegen，编译可降到 2 分钟左右，体积只略增。
+lto = "thin"
 opt-level = "s"
 panic = "abort"
 strip = true

@@ -154,7 +154,10 @@ fn sanitize(raw: &str) -> String {
             continue; // 域指令内容不输出
         }
         match c {
-            '\r' | '\u{0B}' | '\u{0C}' | '\u{0E}' => out.push('\n'),
+            '\r' | '\u{0C}' | '\u{0E}' => out.push('\n'),
+            // 格内手动换行先原样留着：要是也变成 \n，含换行的单元格会把整行表格拦腰
+            // 截成两行（行尾的 \t 也没了），转 docx 后表格行就全乱了。text_to_blocks 里再还原。
+            '\u{0B}' => out.push('\u{0B}'),
             '\u{07}' => {
                 // 单元格结束是单个 0x07，行结束是连续两个
                 if chars.peek() == Some(&'\u{07}') {
@@ -188,18 +191,21 @@ fn text_to_blocks(text: &str) -> Vec<Block> {
     for line in text.split('\n') {
         let line = line.trim_end();
         if line.contains('\t') {
-            let cells: Vec<String> = line.split('\t').map(|c| c.trim().to_string()).collect();
+            let cells: Vec<String> = line
+                .split('\t')
+                .map(|c| c.trim().replace('\u{0B}', "\n"))
+                .collect();
             if cells.iter().any(|c| !c.is_empty()) {
                 table.push(cells);
                 continue;
             }
         }
         flush(&mut table, &mut blocks);
-        let trimmed = line.trim();
+        let trimmed = line.trim().replace('\u{0B}', "\n");
         if trimmed.is_empty() {
             continue;
         }
-        blocks.push(Block::Para(trimmed.to_string()));
+        blocks.push(Block::Para(trimmed));
     }
     flush(&mut table, &mut blocks);
     blocks

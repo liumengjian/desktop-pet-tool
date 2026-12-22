@@ -38,22 +38,96 @@ fn is_cjk(c: char) -> bool {
     matches!(c as u32, 0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF)
 }
 
-/// 在 s 里找所有 YYYY/MM/DD、YYYY-MM-DD，返回 (起点字节, 终点字节, ISO 日期)
+/// 在 s 里找所有 YYYY/MM/DD、YYYY-MM-DD、YYYY.MM.DD 以及 14-Sep-76 这类英文月份日期，
+/// 返回 (起点字节, 终点字节, ISO 日期)
 fn dates_in(s: &str) -> Vec<(usize, usize, String)> {
     let b = s.as_bytes();
     let mut out = Vec::new();
     let mut i = 0usize;
-    while i + 10 <= b.len() {
+    while i < b.len() {
         if b[i].is_ascii_digit() {
             if let Some((y, m, d)) = date_at(b, i) {
                 out.push((i, i + 10, format!("{:04}-{:02}-{:02}", y, m, d)));
                 i += 10;
                 continue;
             }
+            if let Some((y, m, d, len)) = dmy_text_date_at(b, i) {
+                out.push((i, i + len, format!("{:04}-{:02}-{:02}", y, m, d)));
+                i += len;
+                continue;
+            }
         }
         i += 1;
     }
     out
+}
+
+/// 英文月份日期：DD-MMM-YY（14-Sep-76）或 DD-MMM-YYYY（14-Sep-1976）
+fn dmy_text_date_at(b: &[u8], i: usize) -> Option<(i32, i32, i32, usize)> {
+    if i + 9 > b.len() || !b[i].is_ascii_digit() || !b[i + 1].is_ascii_digit() {
+        return None;
+    }
+    let sep = b[i + 2];
+    if sep != b'-' && sep != b'/' && sep != b' ' {
+        return None;
+    }
+    let mon_start = i + 3;
+    let mut mon_end = mon_start;
+    while mon_end < b.len() && b[mon_end].is_ascii_alphabetic() && mon_end - mon_start < 9 {
+        mon_end += 1;
+    }
+    let mon_len = mon_end - mon_start;
+    if !(3..=4).contains(&mon_len) || mon_end >= b.len() {
+        return None;
+    }
+    if b[mon_end] != sep {
+        return None;
+    }
+    let m = month_from_name(&b[mon_start..mon_end])?;
+    let d: i32 = std::str::from_utf8(&b[i..i + 2]).ok()?.parse().ok()?;
+    let y_start = mon_end + 1;
+    let y_len = [4usize, 2]
+        .into_iter()
+        .find(|n| {
+            y_start + n <= b.len()
+                && b[y_start..y_start + n].iter().all(|c| c.is_ascii_digit())
+                && b
+                    .get(y_start + n)
+                    .map(|c| !c.is_ascii_digit())
+                    .unwrap_or(true)
+        })?;
+    let mut y: i32 = std::str::from_utf8(&b[y_start..y_start + y_len])
+        .ok()?
+        .parse()
+        .ok()?;
+    if y_len == 2 {
+        // 分房表里出生年集中在 19xx、证件有效期在 20xx
+        y += if y >= 40 { 1900 } else { 2000 };
+    }
+    if !(1900..=2200).contains(&y) || !(1..=31).contains(&d) {
+        return None;
+    }
+    Some((y, m, d, y_start + y_len - i))
+}
+
+fn month_from_name(raw: &[u8]) -> Option<i32> {
+    let s = std::str::from_utf8(raw).ok()?.to_ascii_lowercase();
+    let m = match s.as_str() {
+        "jan" | "january" => 1,
+        "feb" | "february" => 2,
+        "mar" | "march" => 3,
+        "apr" | "april" => 4,
+        "may" => 5,
+        "jun" | "june" => 6,
+        "jul" | "july" => 7,
+        "aug" | "august" => 8,
+        "sep" | "sept" | "september" => 9,
+        "oct" | "october" => 10,
+        "nov" | "november" => 11,
+        "dec" | "december" => 12,
+        _ => return None,
+    };
+    Some(m)
 }
 
 fn date_at(b: &[u8], i: usize) -> Option<(i32, i32, i32)> {
@@ -202,6 +276,30 @@ fn leading_digits(line: &str) -> String {
 ///   10 位          台胞证号 + 2 位签注码
 ///   12 / 13 位     号码与效期年份连写（12=台胞证+年、13=护照+年）
 /// 返回 (号码, 证件类型, 所在列)。
+/// 字母+数字的护照号（如 A56539086、K61516597）：至少 6 位数字、总长 7–12 位。
+fn passport_token(line: &str) -> Option<String> {
+    let tok = line.trim().split_whitespace().next()?;
+    let n = tok.len();
+    if !(7..=12).contains(&n) {
+        return None;
+    }
+    let b = tok.as_bytes();
+    if !b[0].is_ascii_uppercase() || !b.iter().all(|c| c.is_ascii_alphanumeric()) {
+        return None;
+    }
+    let digits = b.iter().filter(|c| c.is_ascii_digit()).count();
+    let letters = n - digits;
+    // 台湾身份证字号（1 位字母 + 1/2 + 8 位数字，如 S121878880）不是护照号，别把备注列误当证件
+    let is_tw_id = n == 10
+        && (b[1] == b'1' || b[1] == b'2')
+        && b[2..10].iter().all(|c| c.is_ascii_digit());
+    if !is_tw_id && digits >= 6 && letters >= 1 {
+        Some(tok.to_string())
+    } else {
+        None
+    }
+}
+
 fn permit_of_row(row: &[String]) -> (String, &'static str, usize) {
     let mut taibao: Option<(String, usize)> = None;
     let mut passport: Option<(String, usize)> = None;
@@ -217,6 +315,12 @@ fn permit_of_row(row: &[String]) -> (String, &'static str, usize) {
             }
             if taibao.is_none() && n >= 6 {
                 taibao = Some((digits.chars().take(8).collect(), i));
+                continue;
+            }
+            if passport.is_none() {
+                if let Some(no) = passport_token(line) {
+                    passport = Some((no, i));
+                }
             }
         }
     }
@@ -256,8 +360,66 @@ fn birth_of_row(row: &[String]) -> Option<(usize, String)> {
     None
 }
 
+/// 称谓里的性别：MR / MS / MRS 可能带点也可能不带点（Excel 导出的 PDF 常是 MR、MS），
+/// 也兼容旧模板里 `MR.CHEN` 这种点和姓名之间没有空格的写法。
+fn gender_from_title(cell: &str) -> Option<&'static str> {
+    for tok in cell.split_whitespace() {
+        let up = tok
+            .trim_matches(|c: char| !c.is_ascii_alphanumeric() && c != '.')
+            .to_ascii_uppercase();
+        if up == "MR" || up == "MISTER" || up == "MASTER" || up.starts_with("MR.") {
+            return Some("男");
+        }
+        if up == "MS" || up == "MRS" || up == "MISS" || up.starts_with("MS.") || up.starts_with("MRS.") {
+            return Some("女");
+        }
+    }
+    None
+}
+
+/// 纯英文姓名格：去掉 MR./MS. 称谓后剩下的英文人名（Excel 导出的英文分房表没有一个汉字）
+fn english_name_in(cell: &str) -> Option<String> {
+    for line in cell.lines() {
+        let mut parts: Vec<String> = Vec::new();
+        let mut ok = true;
+        for tok in line.split_whitespace() {
+            let cleaned = tok.trim_matches(|c: char| {
+                !c.is_ascii_alphanumeric() && c != '-' && c != '\'' && c != '/'
+            });
+            if cleaned.is_empty() {
+                continue;
+            }
+            if cleaned.chars().any(|c| c.is_ascii_digit()) {
+                ok = false;
+                break;
+            }
+            let up = cleaned.to_ascii_uppercase();
+            if matches!(
+                up.as_str(),
+                "MR" | "MS" | "MRS" | "MISS" | "DR" | "MISTER" | "MASTER"
+            ) {
+                continue;
+            }
+            if !cleaned
+                .chars()
+                .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'' || c == '/')
+            {
+                ok = false;
+                break;
+            }
+            parts.push(cleaned.to_string());
+        }
+        let joined = parts.join(" ");
+        if ok && joined.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2 {
+            return Some(joined);
+        }
+    }
+    None
+}
+
 /// 姓名：先找带 MR./MS. 的格子（中英文挤在一格最常见）；再找「中文 + 英文人名」同格
-/// 但没称谓的（PDF 导出的名单）；最后才是「整格就是 2–5 个汉字」的独立姓名列。
+/// 但没称谓的（PDF 导出的名单）；再找整格就是 2–5 个汉字的独立姓名列；
+/// 最后退到纯英文姓名（MR/MS 单独一列的英文分房表）。
 /// 生日列及之前的格才算姓名候选，备注列里「兩小床」「早齋」这类词不会被当成名字。
 fn name_of_row(row: &[String], birth_at: usize) -> String {
     for cell in row {
@@ -284,12 +446,17 @@ fn name_of_row(row: &[String], birth_at: usize) -> String {
             return flat;
         }
     }
+    for cell in row.iter().take(birth_at + 1) {
+        if let Some(name) = english_name_in(cell) {
+            return name;
+        }
+    }
     let cell = row.get(birth_at).cloned().unwrap_or_default();
     name_and_gender(&cell).0
 }
 
 /// 性别：先看有没有「男 / 女」字（有的社写在序号格里：01⏎男）；
-/// 没有就看英文名的 MR. / MS.（金驛那家的分房表没有性别列）。
+/// 没有就看英文名的 MR / MS（带不带点都认，金驛、Excel 导出的分房表常用）。
 fn gender_of_row(row: &[String]) -> String {
     for cell in row {
         for line in cell.lines() {
@@ -301,12 +468,8 @@ fn gender_of_row(row: &[String]) -> String {
         }
     }
     for cell in row {
-        let up = cell.to_ascii_uppercase();
-        if up.contains("MS.") || up.contains("MRS.") {
-            return "女".to_string();
-        }
-        if up.contains("MR.") {
-            return "男".to_string();
+        if let Some(g) = gender_from_title(cell) {
+            return g.to_string();
         }
     }
     String::new()
@@ -386,9 +549,15 @@ fn remark_of_row(row: &[String], permit_at: usize) -> String {
             .filter(|l| !l.is_empty())
             .collect::<Vec<&str>>()
             .join(" ");
-        if !text.is_empty() {
-            out.push(text);
+        // 证件列右边的年龄（50）、国籍代码（MY）、保险是否（YES/NO）不是备注
+        let up = text.to_ascii_uppercase();
+        let is_age = text.chars().all(|c| c.is_ascii_digit()) && text.len() <= 3;
+        let is_flag = up == "YES" || up == "NO";
+        let is_country = text.len() == 2 && text.chars().all(|c| c.is_ascii_uppercase());
+        if text.is_empty() || is_age || is_flag || is_country {
+            continue;
         }
+        out.push(text);
     }
     out.join(" ")
 }
@@ -746,6 +915,7 @@ pub(crate) fn tables_from_html(html: &str) -> Vec<Vec<Vec<String>>> {
 /// 所以先把「格内换行」单独标出来（\u{0B}），再把 0x07 切成行列，
 /// 最后把行内的 \u{0B} 还原成换行——每个单元格里的多行文字（英文名 ⏎ 中文名 ⏎ 证件号）
 /// 就跟 docx 里读出来的一模一样了。
+#[allow(dead_code)]
 pub(crate) fn tables_from_doc_stream(raw: &str) -> Vec<Vec<Vec<String>>> {
     const LINE: char = '\u{0B}';
     let mut text = String::with_capacity(raw.len());
@@ -813,6 +983,78 @@ pub(crate) fn tables_from_doc_stream(raw: &str) -> Vec<Vec<Vec<String>>> {
         Vec::new()
     } else {
         // 整体当成一张表：分房表的表头行只有一格，规则层会自己跳过
+        vec![rows]
+    }
+}
+
+/// 没有 w:tbl 表格的 docx：老版本「文件格式转换」把 .doc 表格拍平成了
+/// `a | b | c`（或制表符分隔）的普通段落。按段落还原成行：
+/// - 含出生年份的段落就是一位客人所在行；
+/// - 紧跟着的效期 / 备注续行（没有 MR./MS.、不是序号开头）并回上一位客人那一行，
+///   这样备註列里的 T/L 等信息不会丢。
+pub(crate) fn tables_from_flat_paragraphs(lines: &[String]) -> Vec<Vec<Vec<String>>> {
+    let is_birth_year = |iso: &str| {
+        iso_to_ymd(iso)
+            .map(|(y, _, _)| (1920..=2022).contains(&y))
+            .unwrap_or(false)
+    };
+    let has_birth = |cells: &[String]| {
+        cells.iter().any(|c| {
+            dates_in(c)
+                .iter()
+                .any(|(_, _, iso)| is_birth_year(iso))
+        })
+    };
+    let starts_new_row = |cells: &[String]| {
+        cells.iter().any(|c| {
+            let up = c.to_ascii_uppercase();
+            if up.contains("MR.") || up.contains("MS.") || up.contains("MRS.") {
+                return true;
+            }
+            let t = c.trim();
+            !t.is_empty() && t.chars().count() <= 4 && t.chars().all(|ch| ch.is_ascii_digit())
+        })
+    };
+
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    let mut guest_row: Option<usize> = None;
+    for line in lines {
+        let sep = if line.contains('|') {
+            '|'
+        } else if line.contains('\t') {
+            '\t'
+        } else {
+            '\0'
+        };
+        let cells: Vec<String> = if sep == '\0' {
+            vec![line.trim().to_string()]
+        } else {
+            line.split(sep).map(|c| c.trim().to_string()).collect()
+        };
+        if !cells.iter().any(|c| !c.is_empty()) {
+            continue;
+        }
+        if has_birth(&cells) {
+            guest_row = Some(rows.len());
+            rows.push(cells);
+            continue;
+        }
+        let can_append = match guest_row {
+            Some(pi) => rows.len() == pi + 1 && !starts_new_row(&cells),
+            None => false,
+        };
+        if can_append {
+            if let Some(pi) = guest_row {
+                rows[pi].extend(cells);
+            }
+        } else {
+            guest_row = None;
+            rows.push(cells);
+        }
+    }
+    if rows.is_empty() {
+        Vec::new()
+    } else {
         vec![rows]
     }
 }
@@ -1140,6 +1382,33 @@ mod tests {
         assert_eq!(guests[0].birth, "1940-12-23");
         assert_eq!(guests[0].doc_no, "01176973");
         assert_eq!(guests[0].remark, "不吃羊");
+    }
+
+    /// Excel 导出的英文分房表：称谓单独一列、英文月份日期、字母开头的护照号、
+    /// 证件列右边还带年龄 / 国籍 / 保险列，备注只留真正的备注和餐食
+    #[test]
+    fn reads_english_rooming_row() {
+        let table: Vec<Vec<String>> = vec![
+            vec!["NO", "TITLE", "NAME", "ROOM\nTYPE", "NO", "PPT NO\nNO", "EXPIRY", "D.O.B", "AGE", "NAL", "INS", "REMARK", "MEAL"],
+            vec!["1", "MR", "WONG HOI SIONG", "", "", "A56539086", "01-Aug-27", "14-Sep-76", "50", "MY", "YES", "", "NO BEEF & LAMB"],
+            vec!["2", "MS", "FONG SOK CHING", "TRP 01 (3 SGL)", "", "A62046500", "29-Jan-30", "16-Mar-80", "46", "MY", "YES", "COMPANY BOSSES", "NO BEEF & LAMB"],
+        ]
+        .into_iter()
+        .map(|r| r.into_iter().map(String::from).collect())
+        .collect();
+        let (guests, _) = collect_guests(&[table]);
+        assert_eq!(guests.len(), 2);
+        assert_eq!(guests[0].name, "WONG HOI SIONG");
+        assert_eq!(guests[0].gender, "男");
+        assert_eq!(guests[0].birth, "1976-09-14");
+        assert_eq!(guests[0].doc_type, DOC_TYPE_PASSPORT);
+        assert_eq!(guests[0].doc_no, "A56539086");
+        assert_eq!(guests[0].remark, "NO BEEF & LAMB");
+        assert_eq!(guests[1].name, "FONG SOK CHING");
+        assert_eq!(guests[1].gender, "女");
+        assert_eq!(guests[1].birth, "1980-03-16");
+        assert_eq!(guests[1].doc_no, "A62046500");
+        assert_eq!(guests[1].remark, "COMPANY BOSSES NO BEEF & LAMB");
     }
 
     /// 真实分房表回归：设了 ROOM_DOCX 环境变量才跑（读 docx 那部分在 mod.rs，这里只验规则）。
