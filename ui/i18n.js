@@ -782,6 +782,10 @@
       'set.petBluecatDesc': '照片里这只，灰蓝英短蓝猫，粉色蝴蝶结围脖',
       'set.petGoldcatName': '金渐层',
       'set.petGoldcatDesc': '照片里这只，金棕虎斑英短，圆脸琥珀绿眼',
+      'set.petGoldenName': '金毛',
+      'set.petGoldenDesc': '照片里这只，浅奶油金色金毛寻回犬，毛发柔软蓬松',
+      'set.petCalicoName': '三花猫',
+      'set.petCalicoDesc': '照片里这只，圆滚滚的三花猫，穿红色圣诞毛衣',
 
       'todo.title': '今日待办',
       'todo.float': '悬浮在桌面',
@@ -1610,6 +1614,10 @@
       'set.petBluecatDesc': 'The blue British Shorthair from your photos, pink bow collar',
       'set.petGoldcatName': 'Golden British Shorthair',
       'set.petGoldcatDesc': 'The golden tabby British Shorthair from your photos, amber-green eyes',
+      'set.petGoldenName': 'Golden Retriever',
+      'set.petGoldenDesc': 'The pale cream golden retriever from your photos, soft fluffy coat',
+      'set.petCalicoName': 'Calico Cat',
+      'set.petCalicoDesc': 'The chubby calico from your photos, red Christmas sweater',
 
       'todo.title': "Today's todos",
       'todo.float': 'Float on desktop',
