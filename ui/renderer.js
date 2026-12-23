@@ -73,7 +73,7 @@ const ball = EmotionBall.create('#eb-render', {
 // 素材约定：ui/pets/<id>/ 下，1024×1024 统一画布、脚底锚点居中底对齐；
 // 动作视频是带 alpha 通道的 VP9 WebM（体积小、WebView2 硬解），静帧 rest.png 兜底。
 const PET_DISPLAY_SIZE = 160; // 宠物在桌面上的显示边长（CSS px），与球径设置无关
-const PET_IDS = ['lihua', 'bichon', 'jianzhou', 'cowcat', 'orangecat', 'ragdoll', 'bluecat'];
+const PET_IDS = ['lihua', 'bichon', 'jianzhou', 'cowcat', 'orangecat', 'ragdoll', 'bluecat', 'goldcat'];
 // 每个动作由 1~N 段片段顺序组成：[文件名, 是否循环]
 // - 循环片段用「正放+倒放」重编码（key_video.py --pingpong），首尾严格无缝；
 // - 非循环片段播完自动进下一段；链的末尾播完自动回 idle；
@@ -4568,7 +4568,7 @@ try {
   console.error('寸照压缩转换事件监听注册失败', err);
 }
 
-// ===== 台湾分房表信息提取：分房表 doc/docx → 客人信息 xlsx（纯规则解析，不联网） =====
+// ===== 台湾分房表信息提取：分房表 docx/xlsx/pdf → 客人信息 xlsx（纯规则解析，不联网） =====
 const roomBubble = document.getElementById('roomBubble');
 const roomBack = document.getElementById('roomBack');
 const roomClose = document.getElementById('roomClose');
@@ -4695,7 +4695,7 @@ async function pickRoom() {
     let hasDoc = false;
     picked.forEach((f) => {
       if (!f.ok) {
-        if (/\.doc$/i.test(f.name || '')) hasDoc = true;
+        if (/\.(doc|xls)$/i.test(f.name || '')) hasDoc = true;
         return;
       }
       if (room.items.some((x) => x.path === f.path)) return;

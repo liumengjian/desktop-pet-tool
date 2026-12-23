@@ -1,4 +1,6 @@
 // 分房表的规则解析（纯函数，不依赖 Tauri / Windows API / 任何外部 crate）。
+
+use std::collections::HashMap;
 //
 // 单独拆成文件有两个原因：
 // 1. 规则本身值得单独读、单独测，跟「选文件、出表、发事件」这些外壳无关；
@@ -307,6 +309,13 @@ fn permit_of_row(row: &[String]) -> (String, &'static str, usize) {
         for line in cell.lines() {
             let digits = leading_digits(line);
             let n = digits.chars().count();
+            // 手机号（台湾 09xxxxxxxx / 大陆 1xxxxxxxxxx）不是台胞证号；
+            // 备注列里的「0919495826 - TOUR LEADER」不能把 8 位前导数字当成台胞证。
+            let phone_like = (n == 10 && digits.starts_with("09"))
+                || (n == 11 && digits.starts_with('1'));
+            if phone_like {
+                continue;
+            }
             if n == 9 || n == 13 {
                 if passport.is_none() {
                     passport = Some((digits.chars().take(9).collect(), i));
@@ -377,11 +386,11 @@ fn gender_from_title(cell: &str) -> Option<&'static str> {
     None
 }
 
-/// 纯英文姓名格：去掉 MR./MS. 称谓后剩下的英文人名（Excel 导出的英文分房表没有一个汉字）
-fn english_name_in(cell: &str) -> Option<String> {
+/// 一格纯英文姓名：去掉 MR./MS. 称谓后，整格只由字母（可带 - ' /）组成才算。
+/// 单独一格的 F/M（性别列）只有一个字母，不算姓名。
+fn name_like_tokens(cell: &str) -> Option<Vec<String>> {
+    let mut parts: Vec<String> = Vec::new();
     for line in cell.lines() {
-        let mut parts: Vec<String> = Vec::new();
-        let mut ok = true;
         for tok in line.split_whitespace() {
             let cleaned = tok.trim_matches(|c: char| {
                 !c.is_ascii_alphanumeric() && c != '-' && c != '\'' && c != '/'
@@ -390,8 +399,7 @@ fn english_name_in(cell: &str) -> Option<String> {
                 continue;
             }
             if cleaned.chars().any(|c| c.is_ascii_digit()) {
-                ok = false;
-                break;
+                return None;
             }
             let up = cleaned.to_ascii_uppercase();
             if matches!(
@@ -404,17 +412,36 @@ fn english_name_in(cell: &str) -> Option<String> {
                 .chars()
                 .all(|c| c.is_ascii_alphabetic() || c == '-' || c == '\'' || c == '/')
             {
-                ok = false;
-                break;
+                return None;
             }
             parts.push(cleaned.to_string());
         }
-        let joined = parts.join(" ");
-        if ok && joined.chars().filter(|c| c.is_ascii_alphabetic()).count() >= 2 {
-            return Some(joined);
+    }
+    let letters: usize = parts
+        .iter()
+        .map(|p| p.chars().filter(|c| c.is_ascii_alphabetic()).count())
+        .sum();
+    if letters >= 2 {
+        Some(parts)
+    } else {
+        None
+    }
+}
+
+/// 英文姓名：Excel 分房表常把 Lastname / Firstname 拆成两列（LUU | THUY UYEN VY），
+/// 生日列之前的姓名格按顺序拼起来，称谓列（MR/MS）和性别列（F/M）自动跳过。
+fn combined_english_name(row: &[String], birth_at: usize) -> Option<String> {
+    let mut parts: Vec<String> = Vec::new();
+    for cell in row.iter().take(birth_at) {
+        if let Some(tokens) = name_like_tokens(cell) {
+            parts.extend(tokens);
         }
     }
-    None
+    if parts.is_empty() {
+        None
+    } else {
+        Some(parts.join(" "))
+    }
 }
 
 /// 姓名：先找带 MR./MS. 的格子（中英文挤在一格最常见）；再找「中文 + 英文人名」同格
@@ -446,10 +473,8 @@ fn name_of_row(row: &[String], birth_at: usize) -> String {
             return flat;
         }
     }
-    for cell in row.iter().take(birth_at + 1) {
-        if let Some(name) = english_name_in(cell) {
-            return name;
-        }
+    if let Some(name) = combined_english_name(row, birth_at) {
+        return name;
     }
     let cell = row.get(birth_at).cloned().unwrap_or_default();
     name_and_gender(&cell).0
@@ -470,6 +495,16 @@ fn gender_of_row(row: &[String]) -> String {
     for cell in row {
         if let Some(g) = gender_from_title(cell) {
             return g.to_string();
+        }
+    }
+    // 单独一列的 F / M（Excel 英文分房表，表头常写 Gender (F/M)）
+    for cell in row {
+        let t = cell.trim();
+        if t.eq_ignore_ascii_case("F") || t.eq_ignore_ascii_case("FEMALE") {
+            return "女".to_string();
+        }
+        if t.eq_ignore_ascii_case("M") || t.eq_ignore_ascii_case("MALE") {
+            return "男".to_string();
         }
     }
     String::new()
@@ -534,13 +569,22 @@ fn remark_of_row(row: &[String], permit_at: usize) -> String {
         if cleaned.is_empty() || !dates_in(&cleaned).is_empty() {
             continue;
         }
-        // 又一个证件号/护照号的格子（行首就是六七位数字）当备注没意义，跳过
-        if cleaned
+        // 又一个证件号/护照号的格子（行首就是六七位数字，后面没有别的内容）当备注没意义，跳过；
+        // 但「0919495826 - TOUR LEADER」这种手机号后面还跟着文字的备注要保留。
+        let looks_like_doc_no = cleaned
             .lines()
             .next()
-            .map(|l| leading_digits(l).chars().count() >= 6)
-            .unwrap_or(false)
-        {
+            .map(|l| {
+                let digits = leading_digits(l);
+                if digits.chars().count() < 6 {
+                    return false;
+                }
+                let rest = l.trim().strip_prefix(digits.as_str()).unwrap_or("").trim();
+                rest.chars()
+                    .all(|c| c.is_ascii_digit() || c == '/' || c == '.' || c == '-')
+            })
+            .unwrap_or(false);
+        if looks_like_doc_no {
             continue;
         }
         let text = cleaned
@@ -555,6 +599,18 @@ fn remark_of_row(row: &[String], permit_at: usize) -> String {
         let is_flag = up == "YES" || up == "NO";
         let is_country = text.len() == 2 && text.chars().all(|c| c.is_ascii_uppercase());
         if text.is_empty() || is_age || is_flag || is_country {
+            continue;
+        }
+        // Excel 表尾偶尔多出一列单字标记（瑋 / 玉 / 笙…），不是客人备注
+        if text.chars().count() == 1 && text.chars().all(is_cjk) {
+            continue;
+        }
+        // 纯大写字母数字的预订编号（PNR，如 JN0G42）不是备注
+        let is_pnr = (5..=8).contains(&text.len())
+            && text.chars().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+            && text.chars().any(|c| c.is_ascii_digit())
+            && text.chars().any(|c| c.is_ascii_alphabetic());
+        if is_pnr {
             continue;
         }
         out.push(text);
@@ -1115,6 +1171,474 @@ pub(crate) fn build_table(guests: &[Guest], at: DepDate) -> Vec<Vec<String>> {
     rows
 }
 
+// ============== xlsx（OOXML 工作表）→ 二维表 ==============
+//
+// 分房表的 Excel 模板与 Word 一样，最终都归到「表 → 行 → 单元格（格内换行用 \n）」。
+// 这里只做 OOXML 的搬运：共享字符串（含富文本多 run）、内联字符串、公式缓存值、
+// 日期序列号（按 styles.xml 的 cellXfs 判断是否日期格式）、合并单元格向下补全。
+
+/// 取标签属性 `key="value"`（要求 key 前是空白或 `<`，避免 `r` 误命中别的属性）
+pub(crate) fn xml_attr(tag: &str, key: &str) -> Option<String> {
+    let bytes = tag.as_bytes();
+    let pat = format!("{}=\"", key);
+    let mut from = 0usize;
+    while let Some(rel) = tag[from..].find(&pat) {
+        let pos = from + rel;
+        let boundary = pos == 0
+            || matches!(
+                bytes[pos - 1],
+                b' ' | b'\t' | b'\r' | b'\n' | b'<' | b'/'
+            );
+        if boundary {
+            let start = pos + pat.len();
+            let end = tag[start..].find('"')? + start;
+            return Some(decode_entities(&tag[start..end]));
+        }
+        from = pos + pat.len();
+    }
+    None
+}
+
+/// 收集 XML 中所有 `<name ...>` 的起始标签字符串（按出现顺序）
+pub(crate) fn xml_tags(xml: &str, name: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let pat = format!("<{}", name);
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find(&pat) {
+        let s = pos + rel;
+        let after = xml.as_bytes().get(s + pat.len()).copied().unwrap_or(b'>');
+        if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            pos = s + pat.len();
+            continue;
+        }
+        let Some(k) = xml[s..].find('>') else { break };
+        let end = s + k + 1;
+        out.push(xml[s..end].to_string());
+        pos = end;
+    }
+    out
+}
+
+/// 取 XML 片段里所有 `<t>` 文本（富文本多个 run 直接拼起来；跳过 `<rPh>` 注音）
+fn collect_t_text(body: &str) -> String {
+    let mut out = String::new();
+    let mut i = 0usize;
+    let mut in_rph = false;
+    while i < body.len() {
+        let Some(rel) = body[i..].find('<') else { break };
+        let s = i + rel;
+        let Some(k) = body[s..].find('>') else { break };
+        let end = s + k + 1;
+        let raw = &body[s + 1..end - 1];
+        let closing = raw.starts_with('/');
+        let name_part = raw.trim_start_matches('/');
+        let self_closing = name_part.trim_end().ends_with('/');
+        let name = name_part
+            .split(|c: char| c.is_whitespace() || c == '/' || c == '>')
+            .next()
+            .unwrap_or("");
+        if name == "rPh" {
+            in_rph = !closing && !self_closing;
+            i = end;
+            continue;
+        }
+        if !closing && !self_closing && !in_rph && name == "t" {
+            let Some(rel_end) = body[end..].find("</t>") else {
+                i = end;
+                continue;
+            };
+            let text_end = end + rel_end;
+            out.push_str(&decode_entities(&body[end..text_end]));
+            i = text_end + 4;
+            continue;
+        }
+        i = end;
+    }
+    out
+}
+
+/// 取第一个 `<name>...</name>` 的内部文本
+fn first_tag_text(body: &str, name: &str) -> Option<String> {
+    let pat = format!("<{}", name);
+    let mut pos = 0usize;
+    while let Some(rel) = body[pos..].find(&pat) {
+        let s = pos + rel;
+        let after = body.as_bytes().get(s + pat.len()).copied().unwrap_or(b'>');
+        if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            pos = s + pat.len();
+            continue;
+        }
+        let end = body[s..].find('>')? + s + 1;
+        if body[s..end].ends_with("/>") {
+            return Some(String::new());
+        }
+        let close_pat = format!("</{}>", name);
+        let close = body[end..].find(&close_pat)? + end;
+        return Some(decode_entities(&body[end..close]));
+    }
+    None
+}
+
+fn parse_cell_ref(r: &str) -> Option<(usize, usize)> {
+    let mut col = 0usize;
+    let mut row = 0usize;
+    let mut seen_letter = false;
+    let mut seen_digit = false;
+    for ch in r.chars() {
+        if ch.is_ascii_alphabetic() {
+            if seen_digit {
+                return None;
+            }
+            seen_letter = true;
+            col = col * 26 + (ch.to_ascii_uppercase() as usize - 'A' as usize + 1);
+        } else if ch.is_ascii_digit() {
+            seen_digit = true;
+            row = row * 10 + (ch as u8 - b'0') as usize;
+        } else {
+            break;
+        }
+    }
+    if !seen_letter || !seen_digit || col == 0 || row == 0 {
+        return None;
+    }
+    Some((row - 1, col - 1))
+}
+
+fn parse_range(r: &str) -> Option<(usize, usize, usize, usize)> {
+    let (a, b) = r.split_once(':')?;
+    let (r1, c1) = parse_cell_ref(a)?;
+    let (r2, c2) = parse_cell_ref(b)?;
+    Some((r1.min(r2), c1.min(c2), r1.max(r2), c1.max(c2)))
+}
+
+/// xl/sharedStrings.xml → 字符串表（每个 `<si>` 里可能有多个富文本 run）
+pub(crate) fn parse_shared_strings(xml: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    while let Some(rel) = xml[pos..].find("<si") {
+        let s = pos + rel;
+        let after = xml.as_bytes().get(s + 3).copied().unwrap_or(b'>');
+        if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n') {
+            pos = s + 3;
+            continue;
+        }
+        let Some(k) = xml[s..].find('>') else { break };
+        let head_end = s + k + 1;
+        if xml[s..head_end].ends_with("/>") {
+            out.push(String::new());
+            pos = head_end;
+            continue;
+        }
+        let Some(rel_close) = xml[head_end..].find("</si>") else { break };
+        let close = head_end + rel_close;
+        out.push(collect_t_text(&xml[head_end..close]));
+        pos = close + 5;
+    }
+    out
+}
+
+fn clean_fmt_code(code: &str) -> String {
+    let mut cleaned = String::new();
+    let mut quoted = false;
+    let mut bracket = false;
+    let mut escape = false;
+    for c in code.chars() {
+        if escape {
+            escape = false;
+            continue;
+        }
+        match c {
+            '\\' => escape = true,
+            '"' => quoted = !quoted,
+            '[' => bracket = true,
+            ']' => bracket = false,
+            _ if quoted || bracket => {}
+            _ => cleaned.push(c.to_ascii_lowercase()),
+        }
+    }
+    cleaned
+}
+
+fn numfmt_is_date(id: u32, custom: &HashMap<u32, String>) -> bool {
+    const BUILTIN_DATE: &[u32] = &[
+        14, 15, 16, 17, 22, 27, 28, 29, 30, 31, 36, 45, 46, 47, 50, 51, 52, 53, 54, 55, 56, 57,
+        58,
+    ];
+    if BUILTIN_DATE.contains(&id) {
+        return true;
+    }
+    custom
+        .get(&id)
+        .map(|c| {
+            let cleaned = clean_fmt_code(c);
+            (cleaned.contains('y') || cleaned.contains('d')) && cleaned.contains('m')
+        })
+        .unwrap_or(false)
+}
+
+/// xl/styles.xml → 每个 cellXfs 下标是否为日期格式
+pub(crate) fn parse_date_styles(xml: &str) -> Vec<bool> {
+    let mut custom: HashMap<u32, String> = HashMap::new();
+    for tag in xml_tags(xml, "numFmt") {
+        if let (Some(id), Some(code)) = (xml_attr(&tag, "numFmtId"), xml_attr(&tag, "formatCode"))
+        {
+            if let Ok(id) = id.parse::<u32>() {
+                custom.insert(id, code);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    let Some(open) = xml.find("<cellXfs") else { return out };
+    let after = xml.as_bytes().get(open + 8).copied().unwrap_or(b'>');
+    if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n') {
+        return out;
+    }
+    let Some(k) = xml[open..].find('>') else { return out };
+    let tag_end = open + k + 1;
+    if xml[open..tag_end].ends_with("/>") {
+        return out;
+    }
+    let Some(rel_close) = xml[tag_end..].find("</cellXfs>") else { return out };
+    let close = tag_end + rel_close;
+    let content = &xml[tag_end..close];
+    let mut pos = 0usize;
+    while let Some(rel) = content[pos..].find("<xf") {
+        let s = pos + rel;
+        let a = content.as_bytes().get(s + 3).copied().unwrap_or(b'>');
+        if !matches!(a, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            pos = s + 3;
+            continue;
+        }
+        let Some(k) = content[s..].find('>') else { break };
+        let head_end = s + k + 1;
+        let head = &content[s..head_end];
+        let id = xml_attr(head, "numFmtId")
+            .and_then(|v| v.parse::<u32>().ok())
+            .unwrap_or(0);
+        out.push(numfmt_is_date(id, &custom));
+        if head.ends_with("/>") {
+            pos = head_end;
+        } else if let Some(rc) = content[head_end..].find("</xf>") {
+            pos = head_end + rc + 5;
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+/// 公历日期（自 1970-01-01 起的天数）→ (年, 月, 日)
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m, d)
+}
+
+/// Excel 日期序列号 → YYYY-MM-DD（1900 日期系统，1970-01-01 的序列号是 25569）
+fn excel_serial_to_iso(serial: f64) -> Option<String> {
+    if !serial.is_finite() || serial <= 0.0 {
+        return None;
+    }
+    let days = serial.floor() as i64;
+    if days < 61 {
+        return None;
+    }
+    let (y, m, d) = civil_from_days(days - 25_569);
+    if !(1900..=2200).contains(&y) {
+        return None;
+    }
+    Some(format!("{:04}-{:02}-{:02}", y, m, d))
+}
+
+fn normalize_cell_text(s: &str) -> String {
+    let norm = s.replace("\r\n", "\n").replace('\r', "\n");
+    norm.lines()
+        .map(|l| l.trim())
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<&str>>()
+        .join("\n")
+}
+
+fn xlsx_cell_text(
+    body: &str,
+    kind: &str,
+    style: usize,
+    shared: &[String],
+    date_xfs: &[bool],
+) -> String {
+    match kind {
+        "s" => first_tag_text(body, "v")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .and_then(|i| shared.get(i).cloned())
+            .unwrap_or_default(),
+        "inlineStr" => collect_t_text(body),
+        "str" | "e" => first_tag_text(body, "v").unwrap_or_default(),
+        "b" => match first_tag_text(body, "v").unwrap_or_default().trim() {
+            "1" => "TRUE".to_string(),
+            "0" => "FALSE".to_string(),
+            _ => String::new(),
+        },
+        _ => {
+            let raw = first_tag_text(body, "v").unwrap_or_default();
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return String::new();
+            }
+            if date_xfs.get(style).copied().unwrap_or(false) {
+                if let Ok(serial) = trimmed.parse::<f64>() {
+                    if let Some(iso) = excel_serial_to_iso(serial) {
+                        return iso;
+                    }
+                }
+            }
+            trimmed.to_string()
+        }
+    }
+}
+
+/// 一张工作表 XML → 行 × 列的二维字符串表（合并单元格向下补全）
+pub(crate) fn xlsx_sheet_table(
+    sheet_xml: &str,
+    shared: &[String],
+    date_xfs: &[bool],
+) -> Vec<Vec<String>> {
+    let mut cells: HashMap<(usize, usize), String> = HashMap::new();
+    let mut max_row = 0usize;
+    let mut max_col = 0usize;
+    let bytes = sheet_xml.as_bytes();
+    let mut pos = 0usize;
+    let mut next_row = 0usize;
+    while let Some(rel) = sheet_xml[pos..].find("<row") {
+        let s = pos + rel;
+        let after = bytes.get(s + 4).copied().unwrap_or(b'>');
+        if !matches!(after, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+            pos = s + 4;
+            continue;
+        }
+        let Some(k) = sheet_xml[s..].find('>') else { break };
+        let head_end = s + k + 1;
+        let head = &sheet_xml[s..head_end];
+        if head.ends_with("/>") {
+            pos = head_end;
+            continue;
+        }
+        let row_idx = xml_attr(head, "r")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .map(|v| v - 1)
+            .unwrap_or(next_row);
+        let Some(rel_close) = sheet_xml[head_end..].find("</row>") else { break };
+        let close = head_end + rel_close;
+        let row_body = &sheet_xml[head_end..close];
+        let mut cpos = 0usize;
+        let mut last_col: Option<usize> = None;
+        while let Some(crel) = row_body[cpos..].find("<c") {
+            let cs = cpos + crel;
+            let cafter = row_body.as_bytes().get(cs + 2).copied().unwrap_or(b'>');
+            if !matches!(cafter, b'>' | b' ' | b'\t' | b'\r' | b'\n' | b'/') {
+                cpos = cs + 2;
+                continue;
+            }
+            let Some(ck) = row_body[cs..].find('>') else { break };
+            let ch_end = cs + ck + 1;
+            let chead = &row_body[cs..ch_end];
+            let self_closing = chead.ends_with("/>");
+            let (cend, cbody) = if self_closing {
+                (ch_end, "")
+            } else {
+                match row_body[ch_end..].find("</c>") {
+                    Some(x) => {
+                        let e = ch_end + x;
+                        (e + 4, &row_body[ch_end..e])
+                    }
+                    None => (row_body.len(), &row_body[ch_end..]),
+                }
+            };
+            let (r_idx, col_idx) = match xml_attr(chead, "r").and_then(|v| parse_cell_ref(&v)) {
+                Some((rr, cc)) => (rr, cc),
+                None => (
+                    row_idx,
+                    last_col.map(|c| c + 1).unwrap_or(0),
+                ),
+            };
+            last_col = Some(col_idx);
+            if !self_closing {
+                let kind = xml_attr(chead, "t").unwrap_or_default();
+                let style = xml_attr(chead, "s")
+                    .and_then(|v| v.trim().parse::<usize>().ok())
+                    .unwrap_or(0);
+                let text = normalize_cell_text(&xlsx_cell_text(
+                    cbody, &kind, style, shared, date_xfs,
+                ));
+                if !text.is_empty() {
+                    cells.insert((r_idx, col_idx), text);
+                    max_row = max_row.max(r_idx);
+                    max_col = max_col.max(col_idx);
+                }
+            }
+            cpos = cend;
+        }
+        next_row = row_idx + 1;
+        pos = close + 6;
+    }
+
+    let mut merges: Vec<(usize, usize, usize, usize)> = Vec::new();
+    for tag in xml_tags(sheet_xml, "mergeCell") {
+        if let Some(r) = xml_attr(&tag, "ref") {
+            if let Some(rect) = parse_range(&r) {
+                max_row = max_row.max(rect.2);
+                max_col = max_col.max(rect.3);
+                merges.push(rect);
+            }
+        }
+    }
+    if cells.is_empty() && merges.is_empty() {
+        return Vec::new();
+    }
+    let mut grid = vec![vec![String::new(); max_col + 1]; max_row + 1];
+    for ((r, c), v) in cells {
+        if let Some(row) = grid.get_mut(r) {
+            if let Some(cell) = row.get_mut(c) {
+                *cell = v;
+            }
+        }
+    }
+    // 纵向合并（房号、房型、整组备注）把左上角的值补到下面每一行；
+    // 横向合并只在左上角保留一份，避免同一行里重复记成多条备注。
+    for (r1, c1, r2, c2) in merges {
+        if r2 <= r1 {
+            continue;
+        }
+        let value = grid
+            .get(r1)
+            .and_then(|row| row.get(c1))
+            .cloned()
+            .unwrap_or_default();
+        if value.is_empty() {
+            continue;
+        }
+        for r in r1..=r2 {
+            if let Some(row) = grid.get_mut(r) {
+                for c in c1..=c2 {
+                    if let Some(cell) = row.get_mut(c) {
+                        if cell.is_empty() {
+                            *cell = value.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    grid
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1451,5 +1975,148 @@ mod tests {
             );
         }
         assert_eq!(guests.len(), 20);
+    }
+
+    /// xlsx 工作表：共享字符串多 run 拼接、内联字符串、日期序列号、纵向合并补全
+    #[test]
+    fn reads_xlsx_sheet_cells() {
+        let shared_xml = concat!(
+            "<sst><si><t>房號</t></si>",
+            "<si><r><t>卜 </t></r><r><t>惠珠</t></r></si>",
+            "<si><t>男</t></si></sst>"
+        );
+        let shared = parse_shared_strings(shared_xml);
+        assert_eq!(shared, vec!["房號", "卜 惠珠", "男"]);
+
+        let styles = concat!(
+            "<styleSheet><numFmts count=\"1\"><numFmt numFmtId=\"176\" formatCode=\"yyyy\\-mm\\-dd\"/></numFmts>",
+            "<cellXfs count=\"3\">",
+            "<xf numFmtId=\"0\"/>",
+            "<xf numFmtId=\"14\" applyNumberFormat=\"1\"/>",
+            "<xf numFmtId=\"176\" applyNumberFormat=\"1\"/>",
+            "</cellXfs></styleSheet>"
+        );
+        assert_eq!(parse_date_styles(styles), vec![false, true, true]);
+
+        let sheet = concat!(
+            "<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\"><sheetData>",
+            "<row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\" t=\"s\"><v>1</v></c><c r=\"C1\" t=\"inlineStr\"><is><t>男</t></is></c></row>",
+            "<row r=\"2\"><c r=\"A2\" s=\"1\"><v>22630</v></c><c r=\"B2\" s=\"2\"><v>46141</v></c></row>",
+            "</sheetData><mergeCells count=\"1\"><mergeCell ref=\"C1:C2\"/></mergeCells></worksheet>"
+        );
+        let grid = xlsx_sheet_table(sheet, &shared, &[false, true, true]);
+        assert_eq!(grid.len(), 2);
+        assert_eq!(grid[0][0], "房號");
+        assert_eq!(grid[0][1], "卜 惠珠");
+        assert_eq!(grid[0][2], "男");
+        assert_eq!(grid[1][0], "1961-12-15", "日期格式的数字转成 YYYY-MM-DD");
+        assert_eq!(grid[1][1], "2026-04-29");
+        assert_eq!(grid[1][2], "男", "纵向合并格向下补全");
+    }
+
+    /// 天海模板：中文列 + 数值生日序列号 + 台胞证优先 + 备注过滤（单字标记列 / 手机号）
+    #[test]
+    fn reads_tianhai_excel_template() {
+        let header = vec![
+            "12/18-12/25  名 單 分 房 表  ".to_string(),
+        ];
+        let info = vec![
+            "團號:AH261218KWE8C".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "航 班:12/18去程CA410 19:20/23:05& 12/25回程CA409 15:25/18:20".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "".to_string(),
+            "接機名稱:多彩貴州  文化交流考察8日".to_string(),
+        ];
+        let cols = vec![
+            "房號", "NO", "性別", "姓名", "英文", "身份證字號", "生日", "護照號碼", "護照效期",
+            "台胞證", "臺胞效期", "年齡", "房型 ", "餐食 ", "手機號碼", "",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let g1 = vec![
+            "1", "1", "男", "陳立人", "CHEN/LIH REN", "W100005962", "1961-12-15", "360698340",
+            "2026-05-05", "11668195", "2028-08-05", "65", "二小床", "", "0909004770", "瑋",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let g2 = vec![
+            "1", "2", "女", "蔡美雪", "TSAI/MEI HSUEH", "N221883192", "1970-12-08", "363679992",
+            "2026-05-05", "10344999", "2028-08-05", "56", "二小床", "", "0966785617", "瑋",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let tables = vec![vec![header, info, cols, g1, g2]];
+        let (guests, at) = collect_guests(&tables);
+        assert_eq!(guests.len(), 2);
+        assert_eq!(at, Some((2026, 12, 18)), "团号 AH261218KWE8C 里的出发日");
+        assert_eq!(guests[0].name, "陳立人");
+        assert_eq!(guests[0].gender, "男");
+        assert_eq!(guests[0].birth, "1961-12-15");
+        assert_eq!(guests[0].doc_type, DOC_TYPE);
+        assert_eq!(guests[0].doc_no, "11668195");
+        assert_eq!(age_text(&guests[0].birth, at.unwrap()), "65岁");
+        assert!(guests[0].remark.contains("二小床"));
+        assert!(!guests[0].remark.contains("0909004770"), "手机号列不进备注");
+        assert!(!guests[0].remark.contains('瑋'), "表尾单字标记列不能进备注");
+        assert_eq!(guests[1].name, "蔡美雪");
+        assert_eq!(guests[1].gender, "女");
+        assert_eq!(guests[1].doc_no, "10344999");
+        assert!(!guests[1].remark.contains('瑋'));
+    }
+
+    /// GROUP B 模板：英文名拆成 Lastname / Firstname 两列、F/M 性别、字母开头护照号、
+    /// NOTE/ROOM 进备注，PNR 和备注里的手机号不能被当成台胞证
+    #[test]
+    fn reads_groupb_excel_template() {
+        let title = vec!["ROOMING LIST CODE TOUR : 261224-TK-TĐ-CTC-15PAX - GROUP B".to_string()];
+        let info = vec!["PAX: 15 ADT + 1 TL".to_string()];
+        let cols = vec![
+            "No", "Lastname", "Firstname", "Gender (F/M)", "DOB (yyyy-MM-dd)", "Passport Number",
+            "IssueDate (yyyy-MM-dd)", "ExpiryDate (yyyy-MM-dd)", "NOTE", "ROOM", "PNR",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let g1 = vec![
+            "1", "LUU", "THUY UYEN VY", "F", "1994-12-04", "P01455874", "2023-02-16",
+            "2033-02-16", "0919495826 - TOUR LEADER", "", "JN0NB5",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let g2 = vec![
+            "3", "DOAN", "VIET THANG", "M", "1977-03-07", "C6481618", "2018-12-28",
+            "2028-12-28", "3 rooms arranged next to each other", "TRIP 1\n(Kingsize + extra)",
+            "JN0G42",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect::<Vec<String>>();
+        let tables = vec![vec![title, info, cols, g1, g2]];
+        let (guests, at) = collect_guests(&tables);
+        assert_eq!(guests.len(), 2);
+        assert_eq!(at, Some((2026, 12, 24)));
+        assert_eq!(guests[0].name, "LUU THUY UYEN VY");
+        assert_eq!(guests[0].gender, "女");
+        assert_eq!(guests[0].birth, "1994-12-04");
+        assert_eq!(guests[0].doc_type, DOC_TYPE_PASSPORT);
+        assert_eq!(guests[0].doc_no, "P01455874");
+        assert!(guests[0].remark.contains("TOUR LEADER"), "{}", guests[0].remark);
+        assert!(!guests[0].remark.contains("JN0"), "PNR 不进备注");
+        assert_eq!(guests[1].name, "DOAN VIET THANG");
+        assert_eq!(guests[1].gender, "男");
+        assert_eq!(guests[1].doc_no, "C6481618");
+        assert!(guests[1].remark.contains("Kingsize + extra"));
+        assert!(guests[1].remark.contains("3 rooms arranged"));
+        assert!(!guests[1].remark.contains("JN0"));
     }
 }

@@ -1,5 +1,5 @@
-// 台湾分房表 → 客人信息表：读分房表里的表格（docx 的 w:tbl / doc 的控制字符流或网页版
-// HTML / pdf 的表格线还原）→ 规则解析 → 写 xlsx。
+// 台湾分房表 → 客人信息表：读分房表里的表格（docx 的 w:tbl / Excel 工作表 / doc 的控制字符流
+// 或网页版 HTML / pdf 的表格线还原）→ 规则解析 → 写 xlsx。
 //
 // 全程零模型、零联网：分房表是 Word 真表格（w:tbl），字段在模板里的位置固定，
 // 按「单元格 → 拆行 → 取段」就能稳拿（规则都在 parse.rs）。唯一需要「理解」的一步是
@@ -23,11 +23,11 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use crate::docs::zip_min::read_zip;
 use parse::{build_table, collect_guests, DepDate};
 
-/// 实际支持解析的格式：docx（OOXML 表格）、pdf（表格线还原单元格）。
-/// 旧版 .doc 不再直接解析，选到 .doc 时提示用户先转成 .docx。
-pub const DOC_EXTS: &[&str] = &["docx", "pdf"];
-/// 文件选择框里仍保留 .doc：用户点到 .doc 时要能给出明确提示，而不是文件选不了/选了没反应。
-const PICK_EXTS: &[&str] = &["docx", "doc", "pdf"];
+/// 实际支持解析的格式：docx（OOXML 表格）、xlsx（Excel 工作表）、pdf（表格线还原单元格）。
+/// 旧版 .doc / .xls 不再直接解析，选到时提示用户先另存为新格式。
+pub const DOC_EXTS: &[&str] = &["docx", "xlsx", "pdf"];
+/// 文件选择框里仍保留 .doc / .xls：用户点到旧格式时要能给出明确提示，而不是文件选不了/选了没反应。
+const PICK_EXTS: &[&str] = &["docx", "doc", "xlsx", "xls", "pdf"];
 
 #[derive(Default)]
 pub struct RoomListState {
@@ -188,6 +188,85 @@ fn docx_xml(path: &Path) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&entry.bytes()?).to_string())
 }
 
+/// Excel（xlsx）→ 表格：按 workbook.xml 里工作表顺序读每个 worksheet，
+/// 共享字符串、日期序列号、合并单元格都在 parse::xlsx_sheet_table 里处理成与 docx 相同的二维表。
+fn xlsx_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
+    let entries = read_zip(path)?;
+    let part = |name: &str| -> Option<String> {
+        entries
+            .iter()
+            .find(|e| e.name == name)
+            .and_then(|e| e.bytes().ok())
+            .map(|b| String::from_utf8_lossy(&b).to_string())
+    };
+    let shared = part("xl/sharedStrings.xml")
+        .map(|x| parse::parse_shared_strings(&x))
+        .unwrap_or_default();
+    let date_xfs = part("xl/styles.xml")
+        .map(|x| parse::parse_date_styles(&x))
+        .unwrap_or_default();
+    let wb = part("xl/workbook.xml").ok_or_else(|| {
+        tr(
+            "不是有效的 xlsx（缺少 xl/workbook.xml）",
+            "Not a valid xlsx (missing xl/workbook.xml)",
+        )
+    })?;
+
+    let mut rel_map: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    if let Some(rels) = part("xl/_rels/workbook.xml.rels") {
+        for tag in parse::xml_tags(&rels, "Relationship") {
+            if let (Some(id), Some(target)) = (
+                parse::xml_attr(&tag, "Id"),
+                parse::xml_attr(&tag, "Target"),
+            ) {
+                rel_map.insert(id, target);
+            }
+        }
+    }
+    let mut sheet_parts: Vec<String> = Vec::new();
+    for tag in parse::xml_tags(&wb, "sheet") {
+        if let Some(rid) = parse::xml_attr(&tag, "r:id") {
+            if let Some(target) = rel_map.get(&rid) {
+                let t = target.trim_start_matches('/');
+                let name = if t.starts_with("xl/") {
+                    t.to_string()
+                } else {
+                    format!("xl/{}", t)
+                };
+                if !sheet_parts.contains(&name) {
+                    sheet_parts.push(name);
+                }
+            }
+        }
+    }
+    if sheet_parts.is_empty() {
+        // 关系表缺失或写法不标准时，退回按文件名顺序读所有 worksheet
+        let mut fallback: Vec<String> = entries
+            .iter()
+            .filter(|e| e.name.starts_with("xl/worksheets/") && e.name.ends_with(".xml"))
+            .map(|e| e.name.clone())
+            .collect();
+        fallback.sort();
+        sheet_parts = fallback;
+    }
+
+    let mut tables = Vec::new();
+    for name in sheet_parts {
+        let Some(xml) = part(&name) else { continue };
+        let table = parse::xlsx_sheet_table(&xml, &shared, &date_xfs);
+        if table.iter().any(|row| row.iter().any(|c| !c.is_empty())) {
+            tables.push(table);
+        }
+    }
+    if tables.is_empty() {
+        return Err(tr(
+            "Excel 里没有可提取的文字",
+            "No readable text in the Excel file",
+        ));
+    }
+    Ok(tables)
+}
+
 /// 网页版 .doc 的编码：先按 UTF-8 读，不行再按声明的代码页（台湾社多是 Big5）。
 fn decode_html(bytes: &[u8]) -> String {
     if let Ok(s) = std::str::from_utf8(bytes) {
@@ -250,16 +329,32 @@ fn document_tables(path: &Path) -> Result<Vec<Vec<Vec<String>>>, String> {
     if head.is_empty() {
         return Err(tr("文件是空的", "Empty file"));
     }
-    if ext_of(path) == "doc" {
+    let ext = ext_of(path);
+    if ext == "doc" {
         return Err(tr(
             "不支持 .doc 文件，请先转换成 .docx 后再提取",
             "Legacy .doc is not supported; convert it to .docx first",
         ));
     }
+    if ext == "xls" {
+        return Err(tr(
+            "不支持 .xls 文件，请先另存为 .xlsx 后再提取",
+            "Legacy .xls is not supported; save it as .xlsx first",
+        ));
+    }
+    if ext == "xlsx" || ext == "xlsm" {
+        return xlsx_tables(path);
+    }
     if head.starts_with(b"%PDF") {
         return pdf_tables(path);
     }
     if head.starts_with(b"PK\x03\x04") {
+        // 扩展名被改过的 xlsx 也按内容认出来（xlsx 同样以 word/document.xml 之外的工作表存放）
+        if let Ok(entries) = read_zip(path) {
+            if entries.iter().any(|e| e.name == "xl/workbook.xml") {
+                return xlsx_tables(path);
+            }
+        }
         let xml = docx_xml(path)?;
         let tables = crate::docs::text_ops::docx_table_cells(&xml);
         if !tables.is_empty() {
@@ -371,7 +466,10 @@ pub async fn room_pick(app: AppHandle) -> Result<Vec<PickItem>, String> {
     crate::license::gate()?;
     let picked = tauri::async_runtime::spawn_blocking(move || {
         use tauri_plugin_dialog::DialogExt;
-        let label = tr("分房表（Word .docx / PDF）", "Rooming list (.docx / PDF)");
+        let label = tr(
+            "分房表（Word .docx / Excel .xlsx / PDF）",
+            "Rooming list (.docx / .xlsx / PDF)",
+        );
         app.dialog()
             .file()
             .add_filter(label.as_str(), PICK_EXTS)
@@ -421,6 +519,7 @@ pub async fn room_start(
         ));
     }
     let mut legacy_docs: Vec<String> = Vec::new();
+    let mut legacy_xls: Vec<String> = Vec::new();
     let mut valid: Vec<String> = Vec::new();
     for file in job.files {
         let pp = Path::new(&file);
@@ -430,6 +529,14 @@ pub async fn room_start(
         let ext = ext_of(pp);
         if ext == "doc" {
             legacy_docs.push(
+                pp.file_name()
+                    .map(|n| n.to_string_lossy().to_string())
+                    .unwrap_or_default(),
+            );
+            continue;
+        }
+        if ext == "xls" {
+            legacy_xls.push(
                 pp.file_name()
                     .map(|n| n.to_string_lossy().to_string())
                     .unwrap_or_default(),
@@ -448,6 +555,17 @@ pub async fn room_start(
             tr(
                 "不支持 .doc 文件，请先转换成 .docx 后再提取",
                 "Legacy .doc is not supported; convert it to .docx first"
+            )
+        ));
+    }
+    if !legacy_xls.is_empty() {
+        state.running.store(false, Ordering::SeqCst);
+        return Err(format!(
+            "{}：{}",
+            legacy_xls.join("、"),
+            tr(
+                "不支持 .xls 文件，请先另存为 .xlsx 后再提取",
+                "Legacy .xls is not supported; save it as .xlsx first"
             )
         ));
     }
