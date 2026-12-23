@@ -126,7 +126,7 @@ struct Config {
     /// 桌面主体样式："ball"（悬浮球，默认）| "pet"（动态宠物）。
     #[serde(default = "default_pet_style")]
     pet_style: String,
-    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat" | "ragdoll" | "bluecat" | "goldcat" | "golden" | "calico"。
+    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat" | "ragdoll" | "bluecat" | "goldcat" | "golden" | "calico" | "corgi"。
     #[serde(default = "default_pet_id")]
     pet_id: String,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。

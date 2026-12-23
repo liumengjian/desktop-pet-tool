@@ -790,7 +790,7 @@ dependencies = [
 
 [[package]]
 name = "desktop-pet-tool"
-version = "1.0.16"
+version = "1.0.17"
 dependencies = [
  "base64 0.22.1",
  "cfb",

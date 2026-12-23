@@ -714,12 +714,42 @@
       display: none !important;
     }
 
+    /* 宠物分类 tab：只有图标，不显示文字 */
+    .pet-kind-seg {
+      margin-bottom: 10px;
+    }
+
+    .pet-kind-seg button {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 46px;
+      padding: 5px 0;
+      line-height: 0;
+      color: #555;
+    }
+
+    .pet-kind-seg button:hover {
+      color: var(--ink);
+    }
+
+    .pet-kind-seg button.on {
+      color: var(--ink);
+    }
+
+    .pet-kind-seg svg {
+      width: 22px;
+      height: 22px;
+      display: block;
+    }
+
     .pet-list {
       display: flex;
       flex-direction: column;
       gap: 10px;
-      /* 一屏最多完整显示 3 行（3×73 + 2×10 + 上下各 3 的选中描边留白），超出在列表内滚动 */
-      max-height: 245px;
+      /* 固定高度：完整显示 3 行（3×73 + 2×10 + 上下各 3 的选中描边留白），
+         超出在列表内滚动；切换猫 / 狗 tab 时卡片高度不变，窗口不会跳 */
+      height: 245px;
       margin: -3px;
       padding: 3px;
       overflow-x: hidden;
@@ -933,6 +963,28 @@
             <i class="dot"></i>
             <span data-i18n="set.secPet">选择宠物</span>
           </div>
+          <div class="seg pet-kind-seg" id="petKindSeg">
+            <button type="button" data-kind="cat" class="on" data-i18n-title="set.petTabCat" aria-label="猫">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <g transform="translate(12 12) scale(.93) translate(-12 -12)">
+                  <path d="M12 5c-.8 0-1.6.1-2.3.4L6.1 3.3c-.7-.4-1.5.2-1.4 1l.6 4.9C4.4 10.6 3.8 12.1 3.8 13.8c0 4 3.6 7.2 8.2 7.2s8.2-3.2 8.2-7.2c0-1.7-.6-3.2-1.5-4.6l.6-4.9c.1-.8-.7-1.4-1.4-1l-3.6 2.1c-.7-.3-1.5-.4-2.3-.4Z" />
+                  <path d="M8.9 12.8v.5M15.1 12.8v.5" />
+                  <path d="M10.9 15.4h2.2L12 16.9l-1.1-1.5Z" />
+                </g>
+              </svg>
+            </button>
+            <button type="button" data-kind="dog" data-i18n-title="set.petTabDog" aria-label="狗">
+              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 4.8c-3 0-5.4 2.5-5.4 5.8v4c0 3.6 2.4 6.3 5.4 6.3s5.4-2.7 5.4-6.3v-4c0-3.3-2.4-5.8-5.4-5.8Z" />
+                <path d="M8.3 5.6C7 4.3 4.8 4.7 4.1 6.6c-.8 2-.7 5 0 7.1.4 1.3 1.3 2 2.4 1.9" />
+                <path d="M15.7 5.6c1.3-1.3 3.5-.9 4.2 1 .8 2 .7 5 0 7.1-.4 1.3-1.3 2-2.4 1.9" />
+                <path d="M9.4 11.7v.5M14.6 11.7v.5" />
+                <path d="M10.5 14.4h3L12 15.8l-1.5-1.4Z" />
+                <path d="M12 15.8v1.2" />
+                <path d="M10.8 17.2c.4.4.8.6 1.2.6s.8-.2 1.2-.6" />
+              </svg>
+            </button>
+          </div>
           <div class="pet-list" id="petList"></div>
         </div>
 
@@ -1094,6 +1146,7 @@
     const segStyle = document.getElementById('segStyle');
     const ballLookCard = document.getElementById('ballLookCard');
     const petLookCard = document.getElementById('petLookCard');
+    const petKindSeg = document.getElementById('petKindSeg');
     const petList = document.getElementById('petList');
     const tabsNav = document.getElementById('tabs');
     const panesBox = document.getElementById('panes');
@@ -1260,23 +1313,34 @@
 
     let state = { lang: 'zh', close: 'tray', petStyle: 'ball', petId: 'lihua' };
 
-    // 可选宠物（狸花猫 / 白色比熊 / 年轻简州猫 / 黑白奶牛猫 / 年轻橘白猫 / 布偶猫 / 蓝猫 / 金渐层 / 金毛 / 三花猫）
+    // 可选宠物（猫：狸花猫 / 简州猫 / 奶牛猫 / 橘白猫 / 布偶猫 / 蓝猫 / 金渐层 / 三花猫；狗：比熊 / 金毛 / 柯基）
     const PETS = [
-      { id: 'lihua', thumb: 'pets/lihua/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
-      { id: 'bichon', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' },
-      { id: 'jianzhou', thumb: 'pets/jianzhou/rest.webp', nameKey: 'set.petJianzhouName', descKey: 'set.petJianzhouDesc' },
-      { id: 'cowcat', thumb: 'pets/cowcat/rest.webp', nameKey: 'set.petCowcatName', descKey: 'set.petCowcatDesc' },
-      { id: 'orangecat', thumb: 'pets/orangecat/rest.webp', nameKey: 'set.petOrangecatName', descKey: 'set.petOrangecatDesc' },
-      { id: 'ragdoll', thumb: 'pets/ragdoll/rest.webp', nameKey: 'set.petRagdollName', descKey: 'set.petRagdollDesc' },
-      { id: 'bluecat', thumb: 'pets/bluecat/rest.webp', nameKey: 'set.petBluecatName', descKey: 'set.petBluecatDesc' },
-      { id: 'goldcat', thumb: 'pets/goldcat/rest.webp', nameKey: 'set.petGoldcatName', descKey: 'set.petGoldcatDesc' },
-      { id: 'golden', thumb: 'pets/golden/rest.webp', nameKey: 'set.petGoldenName', descKey: 'set.petGoldenDesc' },
-      { id: 'calico', thumb: 'pets/calico/rest.webp', nameKey: 'set.petCalicoName', descKey: 'set.petCalicoDesc' }
+      { id: 'lihua', kind: 'cat', thumb: 'pets/lihua/rest.webp', nameKey: 'set.petCatName', descKey: 'set.petCatDesc' },
+      { id: 'bichon', kind: 'dog', thumb: 'pets/bichon/rest.webp', nameKey: 'set.petBichonName', descKey: 'set.petBichonDesc' },
+      { id: 'jianzhou', kind: 'cat', thumb: 'pets/jianzhou/rest.webp', nameKey: 'set.petJianzhouName', descKey: 'set.petJianzhouDesc' },
+      { id: 'cowcat', kind: 'cat', thumb: 'pets/cowcat/rest.webp', nameKey: 'set.petCowcatName', descKey: 'set.petCowcatDesc' },
+      { id: 'orangecat', kind: 'cat', thumb: 'pets/orangecat/rest.webp', nameKey: 'set.petOrangecatName', descKey: 'set.petOrangecatDesc' },
+      { id: 'ragdoll', kind: 'cat', thumb: 'pets/ragdoll/rest.webp', nameKey: 'set.petRagdollName', descKey: 'set.petRagdollDesc' },
+      { id: 'bluecat', kind: 'cat', thumb: 'pets/bluecat/rest.webp', nameKey: 'set.petBluecatName', descKey: 'set.petBluecatDesc' },
+      { id: 'goldcat', kind: 'cat', thumb: 'pets/goldcat/rest.webp', nameKey: 'set.petGoldcatName', descKey: 'set.petGoldcatDesc' },
+      { id: 'golden', kind: 'dog', thumb: 'pets/golden/rest.webp', nameKey: 'set.petGoldenName', descKey: 'set.petGoldenDesc' },
+      { id: 'calico', kind: 'cat', thumb: 'pets/calico/rest.webp', nameKey: 'set.petCalicoName', descKey: 'set.petCalicoDesc' },
+      { id: 'corgi', kind: 'dog', thumb: 'pets/corgi/rest.webp', nameKey: 'set.petCorgiName', descKey: 'set.petCorgiDesc' }
     ];
+
+    // 宠物分类 tab（不落盘）：默认跟随当前选中的宠物
+    let petKind = 'cat';
+
+    function syncPetKindSeg() {
+      Array.prototype.forEach.call(petKindSeg.querySelectorAll('button[data-kind]'), (b) => {
+        b.classList.toggle('on', b.dataset.kind === petKind);
+        b.setAttribute('aria-label', window.I18N.t(b.dataset.kind === 'cat' ? 'set.petTabCat' : 'set.petTabDog'));
+      });
+    }
 
     function buildPets() {
       petList.innerHTML = '';
-      PETS.forEach((pet) => {
+      PETS.filter((pet) => pet.kind === petKind).forEach((pet) => {
         const card = document.createElement('button');
         card.type = 'button';
         card.className = 'pet-card';
@@ -1296,11 +1360,22 @@
       });
     }
 
+    // 切换猫 / 狗：只过滤列表，不改变当前选中的宠物
+    petKindSeg.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-kind]');
+      if (!btn || btn.dataset.kind === petKind) return;
+      petKind = btn.dataset.kind;
+      petList.scrollTop = 0;
+      buildPets();
+      syncStyle();
+    });
+
     // 样式切换：只有悬浮球才显示球体外观配置，选宠物才显示宠物选择
     function syncStyle() {
       const isBall = state.petStyle !== 'pet';
       ballLookCard.hidden = !isBall;
       petLookCard.hidden = isBall;
+      syncPetKindSeg();
       Array.prototype.forEach.call(petList.querySelectorAll('.pet-card'), (el) => {
         el.classList.toggle('on', el.dataset.id === state.petId);
       });
@@ -1713,6 +1788,8 @@
       state.petStyle = cfg.petStyle === 'pet' ? 'pet' : 'ball';
       const pid = cfg.petId === 'cat' ? 'lihua' : cfg.petId; // 兼容旧配置的狸花猫 id
       state.petId = PETS.some((p) => p.id === pid) ? pid : 'lihua';
+      const selPet = PETS.find((p) => p.id === state.petId);
+      petKind = selPet ? selPet.kind : 'cat';
       ballColor = /^#[0-9a-f]{6}$/i.test(cfg.ballColor || '') ? cfg.ballColor.toUpperCase() : BALL_DEF_COLOR;
       // 眼睛颜色：合法即用，否则回落到「自动」
       ballEyeColor = /^#[0-9a-f]{6}$/i.test(cfg.ballEyeColor || '') ? cfg.ballEyeColor.toUpperCase() : '';
