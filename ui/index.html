@@ -10,7 +10,10 @@
   <div id="bubble" class="bubble hidden">
     <div class="bubble-header">
       <span class="bubble-title" data-i18n="input.title">粘贴文件链接</span>
-      <button id="bubbleClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="bubblePin" class="bubble-pin" data-pin="input" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="bubbleClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <input type="text" id="urlInput" class="url-input" placeholder="https://example.com/file.pdf" autocomplete="off" spellcheck="false">
     <!-- 管理员登录也用这个气泡：多两个输入框 + 一个登录按钮，风格完全跟气泡一致 -->
@@ -33,7 +36,10 @@
         <button id="docsBack" class="bubble-back hidden" data-i18n-title="docs.back" title="返回">‹</button>
         <span id="docsTitle" class="bubble-title" data-i18n="docs.title">文档工具</span>
       </div>
-      <button id="docsClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="docsPin" class="bubble-pin" data-pin="docs" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="docsClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="docsBody">
       <div id="docsFiles" class="docs-files"></div>
@@ -93,7 +99,10 @@
         <button id="ddBack" class="bubble-back hidden" data-i18n-title="docs.back" title="返回">‹</button>
         <span class="bubble-title" data-i18n="dd.title">文档日期格式调整</span>
       </div>
-      <button id="ddClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="ddPin" class="bubble-pin" data-pin="dd" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="ddClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="ddBody">
       <div id="ddList" class="docs-files"></div>
@@ -136,7 +145,10 @@
         <button id="ipBack" class="bubble-back hidden" data-i18n-title="docs.back" title="返回">‹</button>
         <span class="bubble-title" data-i18n="ip.title">寸照压缩转换</span>
       </div>
-      <button id="ipClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="ipPin" class="bubble-pin" data-pin="ip" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="ipClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="ipBody">
       <div id="ipList" class="docs-files"></div>
@@ -183,7 +195,10 @@
       <div class="docs-head-left">
         <span class="bubble-title" data-i18n="fs.title">文件查找</span>
       </div>
-      <button id="fsClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="fsPin" class="bubble-pin" data-pin="fs" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="fsClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="fsBody">
       <input id="fsQuery" class="url-input fs-query" data-i18n-placeholder="fs.placeholder"
@@ -212,7 +227,10 @@
       <div class="docs-head-left">
         <span class="bubble-title" data-i18n="tr.title">翻译</span>
       </div>
-      <button id="trClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="trPin" class="bubble-pin" data-pin="tr" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="trClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="trBody">
       <div class="tr-to-label" data-i18n="tr.toLang">译成</div>
@@ -266,6 +284,15 @@
           <button id="trAgain" class="primary-btn" data-i18n="tr.again">再翻一个</button>
         </div>
       </div>
+
+      <!-- 翻译历史：只保存在本机（localStorage），不上传数据库；文本翻译成功后自动记录 -->
+      <div id="trHistory" class="tr-history hidden">
+        <div class="tr-history-head">
+          <span class="tr-history-title" data-i18n="tr.historyTitle">历史记录</span>
+          <span id="trHistoryCount" class="tr-history-count"></span>
+        </div>
+        <div id="trHistoryList" class="tr-history-list"></div>
+      </div>
     </div>
   </div>
 
@@ -276,7 +303,10 @@
         <button id="faceBack" class="bubble-back hidden" data-i18n-title="face.back" title="返回">‹</button>
         <span id="faceTitle" class="bubble-title" data-i18n="face.title">人脸比对</span>
       </div>
-      <button id="faceClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="facePin" class="bubble-pin" data-pin="face" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="faceClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="faceBody">
       <div id="faceGroups">
@@ -333,7 +363,10 @@
         <button id="wmBack" class="bubble-back hidden" data-i18n-title="wm.back" title="返回">‹</button>
         <span id="wmTitle" class="bubble-title" data-i18n="wm.title">图片水印去除</span>
       </div>
-      <button id="wmClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="wmPin" class="bubble-pin" data-pin="wm" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="wmClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="wmBody">
       <div id="wmPickRow" class="docs-actions">
@@ -391,7 +424,10 @@
         <button id="albumBack" class="bubble-back hidden" data-i18n-title="album.back" title="返回">‹</button>
         <span id="albumTitle" class="bubble-title" data-i18n="album.title">图片排版</span>
       </div>
-      <button id="albumClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="albumPin" class="bubble-pin" data-pin="album" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="albumClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="albumBody">
       <div id="albumPickRow" class="docs-actions">
@@ -445,7 +481,10 @@
         <button id="idcardBack" class="bubble-back hidden" data-i18n-title="idcard.back" title="返回">‹</button>
         <span id="idcardTitle" class="bubble-title" data-i18n="idcard.title">证件信息提取</span>
       </div>
-      <button id="idcardClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="idcardPin" class="bubble-pin" data-pin="idcard" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="idcardClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="idcardBody">
       <div id="idcardPickRow" class="docs-actions">
@@ -490,7 +529,10 @@
         <button id="railBack" class="bubble-back hidden" data-i18n-title="rail.back" title="返回">‹</button>
         <span id="railTitle" class="bubble-title" data-i18n="rail.title">铁路订车单信息提取</span>
       </div>
-      <button id="railClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="railPin" class="bubble-pin" data-pin="rail" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="railClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="railBody">
       <div id="railPickRow" class="docs-actions">
@@ -535,7 +577,10 @@
         <button id="roomBack" class="bubble-back hidden" data-i18n-title="room.back" title="返回">‹</button>
         <span id="roomTitle" class="bubble-title" data-i18n="room.title">台湾分房表信息提取</span>
       </div>
-      <button id="roomClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="roomPin" class="bubble-pin" data-pin="room" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="roomClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="roomBody">
       <div id="roomPickRow" class="docs-actions">
@@ -580,7 +625,10 @@
         <button id="exBack" class="bubble-back hidden" data-i18n-title="ex.back" title="返回">‹</button>
         <span id="exTitle" class="bubble-title" data-i18n="ex.title">文件提取</span>
       </div>
-      <button id="exClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="exPin" class="bubble-pin" data-pin="ex" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="exClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="exBody">
       <div class="docs-actions">
@@ -634,7 +682,10 @@
       <div class="docs-head-left">
         <span id="shredTitle" class="bubble-title" data-i18n="shred.title">文件粉碎</span>
       </div>
-      <button id="shredClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="shredPin" class="bubble-pin" data-pin="shred" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="shredClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="shredBody">
       <div id="shredList" class="shred-list"></div>
@@ -679,7 +730,10 @@
       <div class="docs-head-left">
         <span class="bubble-title" data-i18n="disp.title">屏幕亮度</span>
       </div>
-      <button id="dispClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      <div class="bubble-head-actions">
+        <button id="dispPin" class="bubble-pin" data-pin="disp" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="dispClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
     </div>
     <div id="dispBody">
       <div id="dispScreens" class="chip-row disp-screens"></div>
@@ -725,6 +779,7 @@
           <span class="todo-switch-track"><span class="todo-switch-dot"></span></span>
           <span class="todo-switch-text" data-i18n="todo.floatShort">桌面悬浮</span>
         </label>
+        <button id="todoPin" class="bubble-pin" data-pin="todo" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
         <button id="todoClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
       </div>
     </div>

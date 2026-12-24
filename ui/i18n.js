@@ -11,6 +11,8 @@
       'common.close': '关闭',
       'common.browse': '浏览',
       'common.hide': '收起',
+      'common.pin': '固定',
+      'common.unpin': '取消固定',
 
       'input.title': '粘贴文件链接',
     'license.inputTitle': '请输入激活码',
@@ -103,6 +105,7 @@
       'tr.empty': '请先输入要翻译的文字',
       'tr.needDoc': '请先选择文件',
       'tr.noResult': '没有拿到译文，请重试',
+      'tr.historyTitle': '历史记录',
 
       'fs.title': '文件查找',
       'fs.placeholder': '输入文件名关键词，支持模糊匹配',
@@ -846,6 +849,8 @@
       'common.close': 'Close',
       'common.browse': 'Browse',
       'common.hide': 'Hide',
+      'common.pin': 'Pin',
+      'common.unpin': 'Unpin',
 
       'input.title': 'Paste a file link',
     'license.inputTitle': 'Enter activation code',
@@ -938,6 +943,7 @@
       'tr.empty': 'Type something first',
       'tr.needDoc': 'Choose a file first',
       'tr.noResult': 'No result returned, please retry',
+      'tr.historyTitle': 'History',
 
       'fs.title': 'File search',
       'fs.placeholder': 'File-name keyword — fuzzy matching supported',

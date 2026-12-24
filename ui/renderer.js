@@ -367,6 +367,73 @@ function petTaskEnd(result) {
 let expanded = false;
 let downloading = false;
 
+// ===== 气泡固定：点标题栏的图钉后，气泡一直展示，只有点「×」才收起 =====
+// 面板 key ↔ 气泡根元素：固定拦截、隐藏兜底共用同一套映射
+const PANEL_ELS = {
+  input: document.getElementById('bubble'),
+  docs: document.getElementById('docsBubble'),
+  dd: document.getElementById('ddBubble'),
+  ip: document.getElementById('ipBubble'),
+  fs: document.getElementById('fsBubble'),
+  tr: document.getElementById('trBubble'),
+  face: document.getElementById('faceBubble'),
+  wm: document.getElementById('wmBubble'),
+  album: document.getElementById('albumBubble'),
+  idcard: document.getElementById('idcardBubble'),
+  rail: document.getElementById('railBubble'),
+  room: document.getElementById('roomBubble'),
+  ex: document.getElementById('exBubble'),
+  shred: document.getElementById('shredBubble'),
+  disp: document.getElementById('dispBubble'),
+  todo: document.getElementById('todoBubble'),
+};
+const PANEL_OF_EL = new Map();
+Object.keys(PANEL_ELS).forEach((key) => {
+  if (PANEL_ELS[key]) PANEL_OF_EL.set(PANEL_ELS[key], key);
+});
+// 当前被固定的面板 key；null = 没有固定。同一时间只会固定一块气泡（它们占同一个位置）
+let pinnedPanel = null;
+
+function isPinned(panel) {
+  return pinnedPanel === panel;
+}
+
+// 面板能否收起：固定中的面板只有用户的明确动作（点 × / 完成 等 force=true）才放行
+function canHidePanel(panel, force) {
+  if (pinnedPanel !== panel) return true;
+  if (!force) return false;
+  pinnedPanel = null;
+  syncPinButtons();
+  return true;
+}
+
+// 解除固定（不传 panel 表示解除任意当前固定）
+function unpinPanel(panel) {
+  if (pinnedPanel === null) return;
+  if (panel !== undefined && pinnedPanel !== panel) return;
+  pinnedPanel = null;
+  syncPinButtons();
+}
+
+// 把固定状态同步到所有图钉按钮（class / aria / 中英文 title）
+function syncPinButtons() {
+  const t = (k) => (window.I18N ? window.I18N.t(k) : k);
+  document.querySelectorAll('.bubble-pin').forEach((pinBtn) => {
+    const on = pinBtn.dataset.pin === pinnedPanel;
+    pinBtn.classList.toggle('active', on);
+    pinBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    const label = t(on ? 'common.unpin' : 'common.pin');
+    pinBtn.title = label;
+    pinBtn.setAttribute('aria-label', label);
+  });
+}
+
+function togglePin(panel) {
+  if (!PANEL_ELS[panel]) return;
+  pinnedPanel = pinnedPanel === panel ? null : panel;
+  syncPinButtons();
+}
+
 // 悬浮球 hover 状态：由全局鼠标位置驱动，不依赖 WebView 的 :hover。
 // Windows 原生右键菜单会打断 WebView 的 hover 状态，菜单关闭后 :hover 可能残留。
 function setBallHovered(on) {
@@ -455,6 +522,21 @@ async function showMsg(msg, duration = 2200) {
   const text = typeof msg === 'string' ? msg : (msg && msg.text) || '';
   const kind = (msg && typeof msg === 'object' && msg.kind) || '';
   const sticky = kind === 'license' || kind === 'remind';
+  // 有气泡固定时：提示浮在固定气泡上方展示，但不隐藏固定面板、也不缩窗口（固定气泡要一直展示）
+  if (pinnedPanel) {
+    clearTimeout(msgTimer);
+    licensePromptOpen = kind === 'license' && sticky;
+    remindPromptOpen = kind === 'remind' && sticky;
+    msgBubble.textContent = text;
+    msgBubble.classList.remove('hidden');
+    requestAnimationFrame(() => bubbleShow(msgBubble));
+    if (sticky) { msgTimer = null; return; }
+    msgTimer = setTimeout(() => {
+      bubbleHide(msgBubble);
+      if (!pinnedPanel) resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+    }, duration);
+    return;
+  }
   // 若输入气泡仍展开，先隐藏（兜底；正常调用前已收起）
   if (expanded) {
     bubbleHide(bubble);
@@ -838,8 +920,12 @@ function bubbleShow(el) {
 }
 
 // 退场：先播插值到隐藏态，动画结束后（BUBBLE_HIDE_MS）再真正置为 display:none
-function bubbleHide(el) {
+function bubbleHide(el, force) {
   if (el.classList.contains('hidden')) return;
+  // 兜底：固定中的气泡不接受任何隐式收起（直接调 bubbleHide 的地方也一样）；
+  // 只有 force=true（点 × / 完成 等明确动作）才放行
+  const panel = PANEL_OF_EL.get(el);
+  if (panel && pinnedPanel === panel && !force) return;
   clearTimeout(el._hideTimer);
   el.classList.remove('entering');
   el.classList.add('closing');
@@ -895,6 +981,8 @@ function setInputMode(mode) {
 async function expand(mode = 'url') {
   const want = mode === 'license' ? 'license' : (mode === 'admin' ? 'admin' : 'url');
   const focusTarget = () => (want === 'admin' ? adminUser : urlInput).focus();
+  // 输入气泡（激活 / 管理员登录 / 链接下载）优先级最高：其它工具气泡固定着也让位
+  if (pinnedPanel && pinnedPanel !== 'input') unpinPanel();
   // 同一个气泡已经开着就别再重置内容：否则重复的提示会把用户刚输入的激活码清掉
   if (expanded && inputMode === want) {
     setTimeout(focusTarget, 50);
@@ -907,7 +995,7 @@ async function expand(mode = 'url') {
     return;
   }
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
-  if (docs.open || dd.open || ip.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || todo.open) {
+  if (docs.open || dd.open || ip.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || trState.open || todo.open) {
     if (docs.open) hideDocsPanel();
     if (dd.open) hideDdPanel();
     if (ip.open) hideIpPanel();
@@ -921,6 +1009,7 @@ async function expand(mode = 'url') {
     if (rail.open) hideRailPanel();
     if (room.open) hideRoomPanel();
     if (disp.open) hideDispPanel();
+    if (trState.open) hideTrPanel();
     if (todo.open) hideTodoPanel();   // 输入气泡要占这个位置，提醒气泡也得先让开
     // 等面板退场（200ms）再缩窗口，否则 320 宽的面板会在淡出途中被 264 的窗口裁掉左边一截
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
@@ -938,10 +1027,12 @@ async function expand(mode = 'url') {
   });
 }
 
-async function collapse() {
+async function collapse(force) {
   if (!expanded) return;
+  // 输入气泡被固定时：点空白 / 点球 / Esc 都不收，只有点 × 或明确操作（force）才收
+  if (!canHidePanel('input', force)) return;
   expanded = false;
-  bubbleHide(bubble);
+  bubbleHide(bubble, true);
   urlInput.value = '';
   adminUser.value = '';
   adminPass.value = '';
@@ -1010,6 +1101,8 @@ document.addEventListener('mouseup', (e) => {
       }
       // 左键点球：打开上次右键菜单里用过的工具（文档复制 / 文档工具）。
       // 还没用过任何工具时保持原行为——把已展开的气泡收起。
+      // 有气泡固定时：点球只做互动，不收起也不切换工具（固定的气泡一直展示）
+      if (pinnedPanel) return;
       const closePanels = () => {
         if (docs.open) hideDocsPanel();
         if (dd.open) hideDdPanel();
@@ -1461,7 +1554,7 @@ miniClose.addEventListener('click', (e) => {
 // 对话弹窗右上角关闭按钮：仅收起气泡
 bubbleClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  collapse();
+  collapse(true);
 });
 
 // 「请输入激活码」常驻气泡：点气泡本体打开激活窗口，并清掉常驻态
@@ -1779,7 +1872,8 @@ async function doDownload(url) {
       // 稍作停留后收起输入气泡，改用消息气泡提示
       setTimeout(() => {
         if (!downloading) {
-          bubbleHide(bubble);
+          canHidePanel('input', true); // 下载完成是明确收尾：即使固定着也解除固定并收起
+          bubbleHide(bubble, true);
           expanded = false;
           urlInput.value = '';
           progressWrap.classList.add('hidden');
@@ -1793,7 +1887,8 @@ async function doDownload(url) {
       showMood('10'); // 开心
       setTimeout(() => {
         if (!downloading) {
-          bubbleHide(bubble);
+          canHidePanel('input', true); // 下载完成是明确收尾：即使固定着也解除固定并收起
+          bubbleHide(bubble, true);
           expanded = false;
           urlInput.value = '';
           progressWrap.classList.add('hidden');
@@ -1903,10 +1998,20 @@ const invoke = window.__TAURI__.core.invoke;
 // ===== 语言（默认中文，设置页切换后立即推送） =====
 const T = (key, vars) => window.I18N.t(key, vars);
 
+// 固定按钮：点一下固定当前气泡（一直展示），再点取消固定；状态同步见 syncPinButtons
+document.querySelectorAll('.bubble-pin').forEach((pinBtn) => {
+  pinBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    togglePin(pinBtn.dataset.pin);
+  });
+});
+syncPinButtons();
+
 function applyLang(lang) {
   const next = lang === 'en' ? 'en' : 'zh';
   if (window.I18N.lang === next) return;
   window.I18N.setLang(next);
+  syncPinButtons();
   if (docs.open) { renderDocs(); docsLayout(); }
   if (dd.open) { renderDd(); ddLayout(); }
   if (face.open) { renderFace(); faceLayout(); }
@@ -1930,6 +2035,7 @@ async function loadUiConfig() {
     console.error('读取语言配置失败', err);
   }
   window.I18N.setLang(lang);
+  syncPinButtons();
   applyBallAppearance(cfg);
   if (docs.open) { renderDocs(); docsLayout(); }
   if (dd.open) { renderDd(); ddLayout(); }
@@ -2041,6 +2147,8 @@ async function docsLayout() {
 /// 工具气泡互斥：打开新的工具前，先把其它还开着的气泡收起来，避免在同一位置叠住
 async function hideOtherToolBubbles(except) {
   let any = false;
+  // 用户主动打开/切换其它工具：原来固定的面板解除固定并让位（各气泡共用同一位置，不能同时展示两块）
+  if (pinnedPanel && pinnedPanel !== except) unpinPanel();
   // 粘贴链接输入气泡同样占这个位置，先收起
   if (expanded) { collapse(); any = true; }
   if (except !== 'docs' && docs.open) { hideDocsPanel(); any = true; }
@@ -2095,10 +2203,11 @@ async function openDocsPanel() {
   await docsLayout();
 }
 
-function hideDocsPanel() {
+function hideDocsPanel(force) {
   if (!docs.open) return;
+  if (!canHidePanel('docs', force)) return;
   docs.open = false;
-  bubbleHide(docsBubble);
+  bubbleHide(docsBubble, true);
   // 任务仍在跑时保留球上的进度环，所以窗口不能缩到比进度环更小，
   // 进度环+百分比胶囊都在 112×112 的收起区域里，可直接收起。
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
@@ -2522,14 +2631,14 @@ docsAgain.addEventListener('click', (e) => {
   Array.from(docsLevels.children).forEach((c) => {
     c.classList.toggle('active', c.dataset.level === 'normal');
   });
-  hideDocsPanel();
+  hideDocsPanel(true);
 });
 docsClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (docs.running) {
     invoke('docs_cancel').catch(() => {});
   }
-  hideDocsPanel();
+  hideDocsPanel(true);
 });
 
 // 后端事件：拖入 / 进度 / 完成
@@ -2658,10 +2767,11 @@ async function openFacePanel() {
   await faceLayout();
 }
 
-function hideFacePanel() {
+function hideFacePanel(force) {
   if (!face.open) return;
+  if (!canHidePanel('face', force)) return;
   face.open = false;
-  bubbleHide(faceBubble);
+  bubbleHide(faceBubble, true);
   // 任务仍在跑时球上还挂着进度环，收起到 112×112 刚好装得下
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
@@ -2932,12 +3042,12 @@ faceAgain.addEventListener('click', (e) => {
   face.a = [];
   face.b = [];
   face.outputs = [];
-  hideFacePanel();
+  hideFacePanel(true);
 });
 faceClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (face.running) invoke('face_cancel').catch(() => {});
-  hideFacePanel();
+  hideFacePanel(true);
 });
 
 try {
@@ -3019,10 +3129,11 @@ async function openAlbumPanel() {
   await albumLayout();
 }
 
-function hideAlbumPanel() {
+function hideAlbumPanel(force) {
   if (!album.open) return;
+  if (!canHidePanel('album', force)) return;
   album.open = false;
-  bubbleHide(albumBubble);
+  bubbleHide(albumBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -3307,12 +3418,12 @@ albumAgain.addEventListener('click', (e) => {
   album.stage = 'choose';
   album.items = [];
   album.outputs = [];
-  hideAlbumPanel();
+  hideAlbumPanel(true);
 });
 albumClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (album.running) invoke('album_cancel').catch(() => {});
-  hideAlbumPanel();
+  hideAlbumPanel(true);
 });
 albumDirH.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -3392,10 +3503,11 @@ async function openIdcardPanel() {
   await idcardLayout();
 }
 
-function hideIdcardPanel() {
+function hideIdcardPanel(force) {
   if (!idcard.open) return;
+  if (!canHidePanel('idcard', force)) return;
   idcard.open = false;
-  bubbleHide(idcardBubble);
+  bubbleHide(idcardBubble, true);
 }
 
 function renderIdcardList() {
@@ -3610,12 +3722,12 @@ idcardAgain.addEventListener('click', (e) => {
   idcard.stage = 'choose';
   idcard.items = [];
   idcard.outputs = [];
-  hideIdcardPanel();
+  hideIdcardPanel(true);
 });
 idcardClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (idcard.running) invoke('id_cancel').catch(() => {});
-  hideIdcardPanel();
+  hideIdcardPanel(true);
 });
 
 try {
@@ -3683,10 +3795,11 @@ async function openRailPanel() {
   await railLayout();
 }
 
-function hideRailPanel() {
+function hideRailPanel(force) {
   if (!rail.open) return;
+  if (!canHidePanel('rail', force)) return;
   rail.open = false;
-  bubbleHide(railBubble);
+  bubbleHide(railBubble, true);
 }
 
 function renderRailList() {
@@ -3898,12 +4011,12 @@ railAgain.addEventListener('click', (e) => {
   rail.stage = 'choose';
   rail.items = [];
   rail.outputs = [];
-  hideRailPanel();
+  hideRailPanel(true);
 });
 railClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (rail.running) invoke('rail_cancel').catch(() => {});
-  hideRailPanel();
+  hideRailPanel(true);
 });
 
 try {
@@ -3982,10 +4095,11 @@ async function openDdPanel() {
   await ddLayout();
 }
 
-function hideDdPanel() {
+function hideDdPanel(force) {
   if (!dd.open) return;
+  if (!canHidePanel('dd', force)) return;
   dd.open = false;
-  bubbleHide(ddBubble);
+  bubbleHide(ddBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
   // 跑任务时球上还留着进度环，等结束再让球回到空闲状态
   if (!dd.running) resetIdleTimer();
@@ -4207,12 +4321,12 @@ ddAgain.addEventListener('click', (e) => {
   dd.stage = 'choose';
   dd.items = [];
   dd.outputs = [];
-  hideDdPanel();
+  hideDdPanel(true);
 });
 ddClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (dd.running) invoke('docdate_cancel').catch(() => {});
-  hideDdPanel();
+  hideDdPanel(true);
 });
 
 try {
@@ -4303,10 +4417,11 @@ async function openIpPanel() {
   await ipLayout();
 }
 
-function hideIpPanel() {
+function hideIpPanel(force) {
   if (!ip.open) return;
+  if (!canHidePanel('ip', force)) return;
   ip.open = false;
-  bubbleHide(ipBubble);
+  bubbleHide(ipBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
   if (!ip.running) resetIdleTimer();
 }
@@ -4552,12 +4667,12 @@ ipAgain.addEventListener('click', (e) => {
   ip.stage = 'choose';
   ip.items = [];
   ip.outputs = [];
-  hideIpPanel();
+  hideIpPanel(true);
 });
 ipClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (ip.running) invoke('idphoto_cancel').catch(() => {});
-  hideIpPanel();
+  hideIpPanel(true);
 });
 
 try {
@@ -4624,10 +4739,11 @@ async function openRoomPanel() {
   await roomLayout();
 }
 
-function hideRoomPanel() {
+function hideRoomPanel(force) {
   if (!room.open) return;
+  if (!canHidePanel('room', force)) return;
   room.open = false;
-  bubbleHide(roomBubble);
+  bubbleHide(roomBubble, true);
 }
 
 function renderRoomList() {
@@ -4826,12 +4942,12 @@ roomAgain.addEventListener('click', (e) => {
   room.stage = 'choose';
   room.items = [];
   room.outputs = [];
-  hideRoomPanel();
+  hideRoomPanel(true);
 });
 roomClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (room.running) invoke('room_cancel').catch(() => {});
-  hideRoomPanel();
+  hideRoomPanel(true);
 });
 
 try {
@@ -4915,10 +5031,11 @@ async function openExPanel() {
   await exLayout();
 }
 
-function hideExPanel() {
+function hideExPanel(force) {
   if (!exState.open) return;
+  if (!canHidePanel('ex', force)) return;
   exState.open = false;
-  bubbleHide(exBubble);
+  bubbleHide(exBubble, true);
 }
 
 function renderExList() {
@@ -5148,12 +5265,12 @@ exAgain.addEventListener('click', (e) => {
   exState.dir = '';
   exExts.value = '';
   exMove.checked = false;
-  hideExPanel();
+  hideExPanel(true);
 });
 exClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (exState.running) invoke('ex_cancel').catch(() => {});
-  hideExPanel();
+  hideExPanel(true);
 });
 
 try {
@@ -5263,10 +5380,11 @@ async function openWmPanel(paths) {
   }
 }
 
-function hideWmPanel() {
+function hideWmPanel(force) {
   if (!wm.open) return;
+  if (!canHidePanel('wm', force)) return;
   wm.open = false;
-  bubbleHide(wmBubble);
+  bubbleHide(wmBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -5759,12 +5877,12 @@ wmAgain.addEventListener('click', (e) => {
   wm.image = null;
   wm.strokes = [];
   wm.outputs = [];
-  hideWmPanel();
+  hideWmPanel(true);
 });
 wmClose.addEventListener('click', (e) => {
   e.stopPropagation();
   if (wm.running) invoke('wm_cancel').catch(() => {});
-  hideWmPanel();
+  hideWmPanel(true);
 });
 
 try {
@@ -5945,10 +6063,11 @@ async function openFsPanel() {
   setTimeout(() => { if (fs.open) fsQuery.focus(); }, 80);
 }
 
-function hideFsPanel() {
+function hideFsPanel(force) {
   if (!fs.open) return;
+  if (!canHidePanel('fs', force)) return;
   fs.open = false;
-  bubbleHide(fsBubble);
+  bubbleHide(fsBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -6277,7 +6396,7 @@ fsNetPick.addEventListener('click', (e) => {
 
 fsClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  hideFsPanel();
+  hideFsPanel(true);
 });
 
 try {
@@ -6346,10 +6465,11 @@ async function shredLayout() {
   });
 }
 
-function hideShredPanel() {
+function hideShredPanel(force) {
   if (!shred.open) return;
+  if (!canHidePanel('shred', force)) return;
   shred.open = false;
-  bubbleHide(shredBubble);
+  bubbleHide(shredBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -6650,12 +6770,12 @@ shredCancel.addEventListener('click', (e) => {
 
 shredClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  hideShredPanel();
+  hideShredPanel(true);
 });
 
 shredAgain.addEventListener('click', (e) => {
   e.stopPropagation();
-  hideShredPanel();
+  hideShredPanel(true);
   showMsg(T('shred.againToast'), 2600);
 });
 
@@ -6862,11 +6982,12 @@ async function openDispPanel() {
   await dispLayout();
 }
 
-function hideDispPanel() {
+function hideDispPanel(force) {
   if (!disp.open) return;
+  if (!canHidePanel('disp', force)) return;
   disp.open = false;
   clearTimeout(dispTimer);
-  bubbleHide(dispBubble);
+  bubbleHide(dispBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -6918,8 +7039,8 @@ dispResetBtn.addEventListener('click', async (e) => {
   }
   await dispRefresh(true);
 });
-dispDone.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(); });
-dispClose.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(); });
+dispDone.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(true); });
+dispClose.addEventListener('click', (e) => { e.stopPropagation(); hideDispPanel(true); });
 
 try {
   window.__TAURI__.event.listen('disp-open', () => { openDispPanel(); });
@@ -7020,6 +7141,9 @@ const trDone = document.getElementById('trDone');
 const trDoneMsg = document.getElementById('trDoneMsg');
 const trOpenDir = document.getElementById('trOpenDir');
 const trAgain = document.getElementById('trAgain');
+const trHistory = document.getElementById('trHistory');
+const trHistoryCount = document.getElementById('trHistoryCount');
+const trHistoryList = document.getElementById('trHistoryList');
 
 const TR_W = 400;          // 与其它气泡一致：窗口宽 400（气泡 360 + 右侧边距）
 const TR_MAX_H = 508;      // 主窗口 620 扣掉底部偏移
@@ -7056,6 +7180,124 @@ const trState = {
   pollTimer: 0,
   lastH: 0,
 };
+
+// ===== 翻译历史（仅本机 localStorage，不上传数据库） =====
+// 只记录文本翻译：{ to, src, out, ts }，最新在前，最多保留 TR_HISTORY_MAX 条
+const TR_HISTORY_KEY = 'dpt.translate.history.v1';
+const TR_HISTORY_MAX = 30;
+
+function trHistoryLoad() {
+  try {
+    const raw = localStorage.getItem(TR_HISTORY_KEY);
+    const list = raw ? JSON.parse(raw) : [];
+    if (!Array.isArray(list)) return [];
+    return list
+      .filter((it) => it && typeof it.src === 'string' && typeof it.out === 'string')
+      .slice(0, TR_HISTORY_MAX);
+  } catch (err) {
+    console.error('读取翻译历史失败', err);
+    return [];
+  }
+}
+
+function trHistorySave(list) {
+  try {
+    localStorage.setItem(TR_HISTORY_KEY, JSON.stringify(list.slice(0, TR_HISTORY_MAX)));
+  } catch (err) {
+    console.error('保存翻译历史失败', err);
+  }
+}
+
+function trLangLabel(code) {
+  const en = window.I18N ? I18N.isEn() : false;
+  const hit = TR_LANGS.find(([c]) => c === code);
+  if (!hit) return code || '';
+  return en ? hit[2] : hit[1];
+}
+
+function trHistoryTime(ts) {
+  const d = new Date(ts || Date.now());
+  if (Number.isNaN(d.getTime())) return '';
+  const now = new Date();
+  const p = (n) => String(n).padStart(2, '0');
+  const sameDay = d.getFullYear() === now.getFullYear()
+    && d.getMonth() === now.getMonth()
+    && d.getDate() === now.getDate();
+  return sameDay ? p(d.getHours()) + ':' + p(d.getMinutes()) : (d.getMonth() + 1) + '/' + d.getDate();
+}
+
+/// 文本翻译成功后记一条；同一条（目标语种 + 原文 + 译文）不重复记，只顶到最前
+function trHistoryAdd(src, out) {
+  const text = String(src || '');
+  const result = String(out || '');
+  if (!text.trim() || !result.trim()) return;
+  const item = { to: trState.to, src: text, out: result, ts: Date.now() };
+  const list = trHistoryLoad().filter((it) => !(it.to === item.to && it.src === item.src && it.out === item.out));
+  list.unshift(item);
+  trHistorySave(list);
+}
+
+function trRenderHistory() {
+  const list = trHistoryLoad();
+  trHistory.classList.toggle('hidden', !list.length);
+  trHistoryCount.textContent = list.length ? String(list.length) : '';
+  trHistoryList.innerHTML = '';
+  list.forEach((it) => {
+    const row = document.createElement('div');
+    row.className = 'tr-history-item';
+
+    const main = document.createElement('div');
+    main.className = 'tr-history-main';
+
+    const meta = document.createElement('div');
+    meta.className = 'tr-history-meta';
+    const lang = document.createElement('span');
+    lang.className = 'tr-history-lang';
+    lang.textContent = trLangLabel(it.to);
+    const time = document.createElement('span');
+    time.className = 'tr-history-time';
+    time.textContent = trHistoryTime(it.ts);
+    meta.appendChild(lang);
+    meta.appendChild(time);
+
+    const src = document.createElement('div');
+    src.className = 'tr-history-src';
+    src.textContent = it.src;
+    src.title = it.src;
+
+    const out = document.createElement('div');
+    out.className = 'tr-history-out';
+    out.textContent = it.out;
+    out.title = it.out;
+
+    main.appendChild(meta);
+    main.appendChild(src);
+    main.appendChild(out);
+
+    const copy = document.createElement('button');
+    copy.className = 'link-btn tr-history-copy';
+    copy.textContent = T('tr.copy');
+    copy.addEventListener('click', async (e) => {
+      e.stopPropagation();
+      try {
+        await navigator.clipboard.writeText(it.out || '');
+        copy.textContent = T('tr.copied');
+        copy.classList.add('copied');
+        setTimeout(() => {
+          copy.textContent = T('tr.copy');
+          copy.classList.remove('copied');
+        }, 1500);
+      } catch (err) {
+        console.error('复制历史译文失败', err);
+      }
+    });
+
+    row.appendChild(main);
+    row.appendChild(copy);
+    trHistoryList.appendChild(row);
+  });
+}
+
 
 function trExtOf(name) {
   const s = String(name || '');
@@ -7140,6 +7382,8 @@ function trRender() {
   const done = trState.mode === 'doc' && !!trState.donePath;
   trDone.classList.toggle('hidden', !done);
   if (done) trDoneMsg.textContent = T('tr.done');
+
+  trRenderHistory();
 }
 
 async function trLayout() {
@@ -7172,10 +7416,11 @@ async function openTrPanel() {
   await trLayout();
 }
 
-function hideTrPanel() {
+function hideTrPanel(force) {
   if (!trState.open) return;
+  if (!canHidePanel('tr', force)) return;
   trState.open = false;
-  bubbleHide(trBubble);
+  bubbleHide(trBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -7245,6 +7490,7 @@ async function trRunText() {
     if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.noResult'));
     if (!r.text) throw new Error(T('tr.noResult'));
     trState.text = r.text;
+    trHistoryAdd(text, r.text);
     petOk = true;
   } catch (err) {
     trState.err = String(err && err.message ? err.message : err);
@@ -7338,7 +7584,7 @@ trModeDoc.addEventListener('click', (e) => {
 
 trClose.addEventListener('click', (e) => {
   e.stopPropagation();
-  hideTrPanel();
+  hideTrPanel(true);
 });
 
 trDocPick.addEventListener('click', (e) => {
@@ -7738,13 +7984,14 @@ async function openTodoPanel() {
   todoLoadMonth();
 }
 
-function hideTodoPanel() {
+function hideTodoPanel(force) {
   if (!todo.open) return;
+  if (!canHidePanel('todo', force)) return;
   todo.open = false;
   todo.err = '';
   clearTimeout(todoReloadTimer);
   todoReloadTimer = 0;
-  bubbleHide(todoBubble);
+  bubbleHide(todoBubble, true);
   resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
 }
 
@@ -7836,7 +8083,7 @@ async function todoSetFloat(on) {
 todoClose.addEventListener('click', (e) => {
   e.stopPropagation();
   // × 是用户明确的关闭动作：提醒气泡也在这里才收
-  hideTodoPanel();
+  hideTodoPanel(true);
 });
 
 todoPrev.addEventListener('click', (e) => {

@@ -251,6 +251,41 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 }
 .bubble-close:hover { background: #f0f0f0; color: #d9534f; }
 
+/* 气泡头部右侧操作区：固定按钮 + 关闭按钮并排 */
+.bubble-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+/* 固定按钮：位于关闭按钮左侧，默认空心灰色；固定后实心深色（再点取消固定） */
+.bubble-pin {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #aaa;
+  padding: 0;
+  cursor: pointer;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.bubble-pin svg { width: 11px; height: 11px; display: block; }
+.bubble-pin svg path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.3;
+  stroke-linejoin: round;
+}
+.bubble-pin:hover { background: #f0f0f0; color: #444; }
+.bubble-pin.active { color: #444; }
+.bubble-pin.active svg path { fill: currentColor; }
+.bubble-pin.active:hover { color: #222; }
+
 /* 文档面板：首页 ↔ 完成页（二级页）的标题区，返回按钮只在二级页出现 */
 .docs-head-left {
   display: flex;
@@ -1308,6 +1343,86 @@ body.menu-open .ctx-item { cursor: default; }
 }
 .tr-result-text::-webkit-scrollbar { width: 4px; }
 .tr-result-text::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
+
+/* 翻译历史：只保存在本机（localStorage），每条可一键复制译文 */
+.tr-history {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #f0f0f0;
+}
+.tr-history.hidden { display: none; }
+.tr-history-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 3px;
+}
+.tr-history-title {
+  font-size: 10px;
+  color: #9a9a9a;
+}
+.tr-history-count {
+  font-size: 10px;
+  color: #b5b5b5;
+}
+.tr-history-list {
+  max-height: 112px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tr-history-list::-webkit-scrollbar { width: 4px; }
+.tr-history-list::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
+.tr-history-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 2px;
+  border-radius: 6px;
+}
+.tr-history-item:hover { background: #f7f7f7; }
+.tr-history-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+.tr-history-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  line-height: 1.25;
+}
+.tr-history-lang { color: #666; font-weight: 600; }
+.tr-history-time { color: #b0b0b0; }
+.tr-history-src {
+  font-size: 10px;
+  color: #999;
+  line-height: 1.4;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr-history-out {
+  font-size: 11px;
+  color: #333;
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tr-history-copy {
+  flex: none;
+  font-size: 10px;
+  padding: 3px 4px;
+  text-decoration: none;
+  color: #777;
+}
+.tr-history-copy:hover { color: #222; }
+.tr-history-copy.copied { color: #3a9d5d; }
 
 /* ===== 今日待办气泡：月历选日 + 当日清单（球边完成，不开窗） ===== */
 .todo-bubble { width: 360px; transition: height 0.3s ease; }
