@@ -7197,6 +7197,8 @@ const trAgain = document.getElementById('trAgain');
 const trHistory = document.getElementById('trHistory');
 const trHistoryCount = document.getElementById('trHistoryCount');
 const trHistoryList = document.getElementById('trHistoryList');
+const trHistoryToggle = document.getElementById('trHistoryToggle');
+const trHistoryToggleText = document.getElementById('trHistoryToggleText');
 
 const TR_W = 400;          // 与其它气泡一致：窗口宽 400（气泡 360 + 右侧边距）
 const TR_MAX_H = 508;      // 主窗口 620 扣掉底部偏移
@@ -7232,6 +7234,7 @@ const trState = {
   donePath: '',
   pollTimer: 0,
   lastH: 0,
+  historyOpen: false,  // 翻译历史默认收起，点标题右侧「展开」才铺开
 };
 
 // ===== 翻译历史（仅本机 localStorage，不上传数据库） =====
@@ -7294,6 +7297,11 @@ function trRenderHistory() {
   const list = trHistoryLoad();
   trHistory.classList.toggle('hidden', !list.length);
   trHistoryCount.textContent = list.length ? String(list.length) : '';
+  // 默认收起：只有点了「展开」才显示列表；收起时整块只剩一行标题 + 数量
+  const open = trState.historyOpen && list.length > 0;
+  trHistoryList.classList.toggle('hidden', !open);
+  trHistoryToggle.setAttribute('aria-expanded', open ? 'true' : 'false');
+  trHistoryToggleText.textContent = open ? T('tr.historyCollapse') : T('tr.historyExpand');
   trHistoryList.innerHTML = '';
   list.forEach((it) => {
     const row = document.createElement('div');
@@ -7350,6 +7358,14 @@ function trRenderHistory() {
     trHistoryList.appendChild(row);
   });
 }
+
+// 历史记录展开 / 收起：只切列表显隐，气泡高度跟着内容自适应（内容区超过上限时内部滚动）
+trHistoryToggle.addEventListener('click', (e) => {
+  e.stopPropagation();
+  trState.historyOpen = !trState.historyOpen;
+  trRenderHistory();
+  trLayout();
+});
 
 
 function trExtOf(name) {
@@ -7443,7 +7459,11 @@ async function trLayout() {
   if (!trState.open) return;
   clearTimeout(trBubble._hideTimer);
   trBubble.classList.remove('closing', 'hidden');
-  const h = Math.min(panelMaxH(TR_MAX_H), Math.max(160, trBubble.offsetHeight));
+  // 气泡最高只能长到主窗口留给它的大小，超出的部分由 #trBody 内部滚动，
+  // 否则内容一多（宠物模式 / 译文 + 历史记录）气泡上沿就会被窗口顶边裁掉
+  const maxH = panelMaxH(TR_MAX_H);
+  trBubble.style.maxHeight = maxH + 'px';
+  const h = Math.min(maxH, Math.max(160, trBubble.offsetHeight));
   trState.lastH = h;
   await resizeNow(TR_W, Math.round(h + ballArea()));
   requestAnimationFrame(() => {
@@ -7464,6 +7484,7 @@ async function openTrPanel() {
     trState.text = '';
     trState.donePath = '';
   }
+  trState.historyOpen = false;   // 每次打开都回到默认的收起状态
   trBuildLangs();
   trRender();
   await trLayout();

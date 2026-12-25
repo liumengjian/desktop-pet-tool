@@ -10,7 +10,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 
-use super::docs::zip_min::{write_zip, OutEntry};
+use super::docs::zip_min::{write_zip_ex, OutEntry};
+
+mod cell;
+use cell::*;
 
 pub const IMAGE_EXTS: &[&str] = &[
     "png", "jpg", "jpeg", "bmp", "tif", "tiff", "webp", "gif",
@@ -310,12 +313,6 @@ fn run_job(
 
 // ---------------- DOCX 写出 ----------------
 
-/// A4 正文宽度 / 高度（twips）：11906 宽，左右 720 边距；16838 高，上下 900/1080。
-const CONTENT_W_TW: f64 = 10466.0;
-const CONTENT_H_TW: f64 = 14858.0;
-const EMU_PER_TWIP: f64 = 635.0;
-const EMU_PER_PX: f64 = 9525.0;
-
 /// 把图片按网格写进 docx。返回 (成功张数, 跳过张数)。
 fn write_docx(
     paths: &[String],
@@ -332,10 +329,12 @@ fn write_docx(
 
     let col_w_tw = (CONTENT_W_TW / cols as f64).floor() as usize;
     let row_h_tw = (CONTENT_H_TW / rows as f64).floor() as usize;
-    let max_w_px = (col_w_tw as f64 * EMU_PER_TWIP) / EMU_PER_PX;
-    let max_h_px = (row_h_tw as f64 * EMU_PER_TWIP) / EMU_PER_PX;
+    // 原图不缩放、不重编码直接进包，这里只算格子能给的显示尺寸上限（EMU）。
+    let cell_w_emu = col_w_tw as f64 * EMU_PER_TWIP;
+    let cell_h_emu = row_h_tw as f64 * EMU_PER_TWIP;
 
-    let mut media: Vec<Vec<u8>> = Vec::new();
+    let mut media: Vec<(&'static str, Vec<u8>)> = Vec::new();
+    let mut media_kinds: Vec<(&'static str, &'static str)> = Vec::new();
     let mut rels: Vec<String> = Vec::new();
     let mut ok_count = 0usize;
     let mut skipped = 0usize;
@@ -355,16 +354,18 @@ fn write_docx(
             &tr("处理图片", "Processing"),
             &fname,
         );
-        match encode_cell_image(p, max_w_px, max_h_px) {
-            Ok((jpeg, w_px, h_px)) => {
+        match prepare_cell_image(p) {
+            Ok((bytes, ext, mime, w_px, h_px)) => {
                 let n = media.len() + 1;
-                media.push(jpeg);
+                media.push((ext, bytes));
+                if !media_kinds.iter().any(|(e, _)| *e == ext) {
+                    media_kinds.push((ext, mime));
+                }
                 rels.push(format!(
-                    "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{}.jpeg\"/>",
-                    n, n
+                    "<Relationship Id=\"rId{}\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/image\" Target=\"media/image{}.{}\"/>",
+                    n, n, ext
                 ));
-                let cx = (w_px as f64 * EMU_PER_PX).round() as u64;
-                let cy = (h_px as f64 * EMU_PER_PX).round() as u64;
+                let (cx, cy) = fit_display_emu(w_px, h_px, cell_w_emu, cell_h_emu);
                 slots.push((n, cx, cy));
                 ok_count += 1;
             }
@@ -391,13 +392,22 @@ fn write_docx(
         body_images
     );
 
-    let content_types = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
+    let mut content_types = String::from(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\">\
          <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-         <Default Extension=\"xml\" ContentType=\"application/xml\"/>\
-         <Default Extension=\"jpeg\" ContentType=\"image/jpeg\"/>\
-         <Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
-         </Types>";
+         <Default Extension=\"xml\" ContentType=\"application/xml\"/>",
+    );
+    for (ext, mime) in &media_kinds {
+        content_types.push_str(&format!(
+            "<Default Extension=\"{}\" ContentType=\"{}\"/>",
+            ext, mime
+        ));
+    }
+    content_types.push_str(
+        "<Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/>\
+         </Types>",
+    );
     let rels_root = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n\
          <Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\">\
          <Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/>\
@@ -426,13 +436,14 @@ fn write_docx(
             data: doc_rels.into_bytes(),
         },
     ];
-    for (i, img) in media.into_iter().enumerate() {
+    for (i, (ext, img)) in media.into_iter().enumerate() {
         entries.push(OutEntry {
-            name: format!("word/media/image{}.jpeg", i + 1),
+            name: format!("word/media/image{}.{}", i + 1, ext),
             data: img,
         });
     }
-    write_zip(entries, dst)?;
+    // 媒体文件已是压缩格式（JPEG/PNG 等），原样存储，不再白跑一遍 deflate
+    write_zip_ex(entries, dst, |name| name.starts_with("word/media/"))?;
     Ok((ok_count, skipped))
 }
 
@@ -478,34 +489,6 @@ fn image_run(id: usize, cx: u64, cy: u64, x: u64, y: u64) -> String {
          </a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>",
         x, y, cx, cy, id, id, id, id, id, cx, cy
     )
-}
-
-/// 解码并按格子 contain 缩放，返回 (JPEG 字节, 宽 px, 高 px)。
-fn encode_cell_image(
-    path: &str,
-    max_w_px: f64,
-    max_h_px: f64,
-) -> Result<(Vec<u8>, u32, u32), String> {
-    let img = image::open(Path::new(path)).map_err(|e| format!("解码失败: {}", e))?;
-    let (w, h) = (img.width(), img.height());
-    if w == 0 || h == 0 {
-        return Err("空图片".to_string());
-    }
-    let scale = ((max_w_px / w as f64).min(max_h_px / h as f64)).min(1.0);
-    let nw = (w as f64 * scale).floor().max(1.0) as u32;
-    let nh = (h as f64 * scale).floor().max(1.0) as u32;
-    let resized = if nw == w && nh == h {
-        img
-    } else {
-        img.resize(nw, nh, image::imageops::FilterType::Lanczos3)
-    };
-
-    let mut buf: Vec<u8> = Vec::new();
-    let encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 88);
-    resized
-        .write_with_encoder(encoder)
-        .map_err(|e| format!("JPEG 编码失败: {}", e))?;
-    Ok((buf, nw, nh))
 }
 
 #[cfg(test)]
@@ -557,5 +540,63 @@ mod tests {
         assert!(vy[0] < vy[1]);
         assert_eq!(vy[0], vy[3]);
         assert!(vx[0] < vx[3]);
+    }
+
+    #[test]
+    fn display_size_fits_cell_without_upscaling() {
+        // 2×2 格子
+        let cw = (CONTENT_W_TW / 2.0).floor() * EMU_PER_TWIP;
+        let ch = (CONTENT_H_TW / 2.0).floor() * EMU_PER_TWIP;
+        // 大图：等比缩到刚好贴满格子的一条边，像素数不受影响
+        let (cx, cy) = fit_display_emu(4000, 3000, cw, ch);
+        assert!(cx <= cw as u64 && cy <= ch as u64);
+        assert!((cx as f64 - cw).abs() < 1.0);
+        assert!((cx as i64 * 3 - cy as i64 * 4).abs() <= 4);
+        // 小图：不满格也不放大
+        let (sx, sy) = fit_display_emu(64, 32, cw, ch);
+        assert_eq!((sx, sy), (64 * 9525, 32 * 9525));
+    }
+
+    #[test]
+    fn prepare_keeps_original_bytes_and_alpha_png_intact() {
+        let img = image::RgbaImage::from_fn(64, 32, |x, y| {
+            image::Rgba([(x * 4) as u8, (y * 8) as u8, 200, (x * 4) as u8])
+        });
+        let path = std::env::temp_dir().join("dpt_album_test_keep_original.png");
+        img.save(&path).unwrap();
+        let original = std::fs::read(&path).unwrap();
+        let (bytes, ext, mime, w, h) =
+            prepare_cell_image(path.to_string_lossy().as_ref()).unwrap();
+        assert_eq!(bytes, original, "入包字节必须与原图逐字节一致");
+        assert_eq!((ext, mime, w, h), ("png", "image/png", 64, 32));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prepare_trusts_real_format_over_extension() {
+        // 后缀写成 .jpg 的 PNG：按实际字节判格式，不能当 JPEG 塞进去
+        let img = image::RgbImage::from_fn(16, 16, |x, y| {
+            image::Rgb([(x * 16) as u8, (y * 16) as u8, 128])
+        });
+        let path = std::env::temp_dir().join("dpt_album_test_mislabeled.jpg");
+        img.save_with_format(&path, image::ImageFormat::Png).unwrap();
+        let (_, ext, mime, w, h) = prepare_cell_image(path.to_string_lossy().as_ref()).unwrap();
+        assert_eq!((ext, mime, w, h), ("png", "image/png", 16, 16));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn prepare_converts_webp_to_png_losslessly() {
+        let img = image::RgbImage::from_fn(24, 12, |x, y| {
+            image::Rgb([(x * 10) as u8, (y * 20) as u8, 90])
+        });
+        let path = std::env::temp_dir().join("dpt_album_test_lossless.webp");
+        img.save_with_format(&path, image::ImageFormat::WebP).unwrap();
+        let (bytes, ext, mime, w, h) = prepare_cell_image(path.to_string_lossy().as_ref()).unwrap();
+        assert_eq!((ext, mime, w, h), ("png", "image/png", 24, 12));
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let decoded = image::load_from_memory(&bytes).unwrap().to_rgb8();
+        assert_eq!(decoded.as_raw(), img.as_raw());
+        let _ = std::fs::remove_file(&path);
     }
 }

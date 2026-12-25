@@ -1236,10 +1236,28 @@ body.panel-open .float-button.hovered:active { cursor: default; }
 body.menu-open .ctx-item { cursor: default; }
 
 /* ===== 翻译气泡：文本 / 文档 → 目标语种 → 结果 ===== */
+/* 气泡挂在主体上方，最多只能长到视口顶边（再高就会顶出 620px 的主窗口被裁掉上沿）。
+   高度封顶后由 #trBody 内部滚动；标题栏（翻译 / 固定 / 收起）固定不动。 */
 .tr-bubble {
   width: 360px;
   padding: 12px 14px 14px;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100vh - var(--ball-bottom) - var(--ball-size) - var(--ball-gap) - 4px);
 }
+.tr-bubble .bubble-header { flex: none; }
+/* 内容区：超出气泡上限时自己滚；右侧多占 8px 放滚动条，滚动条落在气泡原有的右边距里，
+   不挤占正文宽度（不滚动时看起来和原来一样）。 */
+#trBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  margin-right: -8px;
+  padding-right: 8px;
+}
+#trBody::-webkit-scrollbar { width: 4px; background: transparent; }
+#trBody::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
 .tr-bubble .bubble-title { font-size: 12px; }
 
 .tr-to-label {
@@ -1356,6 +1374,12 @@ body.menu-open .ctx-item { cursor: default; }
   align-items: center;
   justify-content: space-between;
   margin-bottom: 3px;
+  min-height: 18px;
+}
+.tr-history-head-right {
+  display: flex;
+  align-items: center;
+  gap: 4px;
 }
 .tr-history-title {
   font-size: 10px;
@@ -1365,13 +1389,45 @@ body.menu-open .ctx-item { cursor: default; }
   font-size: 10px;
   color: #b5b5b5;
 }
+/* 展开 / 收起：低调的文字按钮，箭头跟着状态转 180° */
+.tr-history-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  border: none;
+  background: transparent;
+  padding: 2px 4px;
+  margin: -2px -4px -2px 0;
+  border-radius: 6px;
+  font-size: 10px;
+  font-family: inherit;
+  line-height: 1.2;
+  color: #8a8f98;
+  cursor: pointer;
+  transition: color 0.15s, background 0.15s;
+}
+.tr-history-toggle:hover { color: #333; background: #f3f3f3; }
+.tr-history-arrow {
+  width: 5px;
+  height: 5px;
+  border-right: 1.4px solid currentColor;
+  border-bottom: 1.4px solid currentColor;
+  transform: translateY(-1px) rotate(45deg);
+  transition: transform 0.18s ease;
+}
+.tr-history-toggle[aria-expanded="true"] .tr-history-arrow {
+  transform: translateY(1px) rotate(-135deg);
+}
 .tr-history-list {
   max-height: 112px;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 1px;
+  margin-top: 3px;
 }
+/* .tr-history-list 自带 display:flex，这里显式提权让 .hidden 生效 */
+.tr-history-list.hidden { display: none; }
 .tr-history-list::-webkit-scrollbar { width: 4px; }
 .tr-history-list::-webkit-scrollbar-thumb { background: #d8d8d8; border-radius: 2px; }
 .tr-history-item {

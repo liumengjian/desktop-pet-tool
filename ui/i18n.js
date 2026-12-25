@@ -106,6 +106,8 @@
       'tr.needDoc': '请先选择文件',
       'tr.noResult': '没有拿到译文，请重试',
       'tr.historyTitle': '历史记录',
+      'tr.historyExpand': '展开',
+      'tr.historyCollapse': '收起',
 
       'fs.title': '文件查找',
       'fs.placeholder': '输入文件名关键词，支持模糊匹配',
@@ -986,6 +988,8 @@
       'tr.needDoc': 'Choose a file first',
       'tr.noResult': 'No result returned, please retry',
       'tr.historyTitle': 'History',
+      'tr.historyExpand': 'Expand',
+      'tr.historyCollapse': 'Collapse',
 
       'fs.title': 'File search',
       'fs.placeholder': 'File-name keyword — fuzzy matching supported',

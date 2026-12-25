@@ -202,6 +202,16 @@ pub struct OutEntry {
 }
 
 pub fn write_zip(entries: Vec<OutEntry>, dst: &Path) -> Result<(), String> {
+    write_zip_ex(entries, dst, |_| false)
+}
+
+/// 与 write_zip 相同，但 store_when(name) 为 true 的条目不做 deflate、原样存储：
+/// JPEG/PNG/WebP 等已压缩媒体再走 deflate 9 几乎压不动，只会白耗 CPU 和内存。
+pub fn write_zip_ex(
+    entries: Vec<OutEntry>,
+    dst: &Path,
+    store_when: impl Fn(&str) -> bool,
+) -> Result<(), String> {
     let mut out = File::create(dst).map_err(|e| format!("写入失败: {}", e))?;
     let mut pos: u64 = 0;
     let mut central: Vec<(u64, u16, u32, u32, u32, String)> = Vec::new();
@@ -209,11 +219,15 @@ pub fn write_zip(entries: Vec<OutEntry>, dst: &Path) -> Result<(), String> {
     for entry in &entries {
         let name = entry.name.as_str();
         let raw_crc = crc32(&entry.data);
-        let compressed = deflate(&entry.data, 9)?;
-        let (method, payload) = if compressed.len() < entry.data.len() {
-            (8u16, compressed)
+        let (method, payload): (u16, std::borrow::Cow<'_, [u8]>) = if store_when(name) {
+            (0u16, std::borrow::Cow::Borrowed(entry.data.as_slice()))
         } else {
-            (0u16, entry.data.clone())
+            let compressed = deflate(&entry.data, 9)?;
+            if compressed.len() < entry.data.len() {
+                (8u16, std::borrow::Cow::Owned(compressed))
+            } else {
+                (0u16, std::borrow::Cow::Borrowed(entry.data.as_slice()))
+            }
         };
         let payload_len = payload.len() as u32;
         let uncomp_len = entry.data.len() as u32;

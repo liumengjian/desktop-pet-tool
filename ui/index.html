@@ -285,13 +285,21 @@
         </div>
       </div>
 
-      <!-- 翻译历史：只保存在本机（localStorage），不上传数据库；文本翻译成功后自动记录 -->
+      <!-- 翻译历史：只保存在本机（localStorage），不上传数据库；文本翻译成功后自动记录；
+           默认收起，只占一行标题，点「展开 / 收起」再看列表 -->
       <div id="trHistory" class="tr-history hidden">
         <div class="tr-history-head">
           <span class="tr-history-title" data-i18n="tr.historyTitle">历史记录</span>
-          <span id="trHistoryCount" class="tr-history-count"></span>
+          <span class="tr-history-head-right">
+            <span id="trHistoryCount" class="tr-history-count"></span>
+            <button id="trHistoryToggle" class="tr-history-toggle" type="button"
+                    aria-expanded="false" aria-controls="trHistoryList">
+              <span id="trHistoryToggleText" data-i18n="tr.historyExpand">展开</span>
+              <span class="tr-history-arrow" aria-hidden="true"></span>
+            </button>
+          </span>
         </div>
-        <div id="trHistoryList" class="tr-history-list"></div>
+        <div id="trHistoryList" class="tr-history-list hidden"></div>
       </div>
     </div>
   </div>
