@@ -1465,84 +1465,121 @@ body.menu-open .ctx-item { cursor: default; }
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
   transition: transform 0.15s;
 }
-.todo-switch input:checked + .todo-switch-track { background: #4c8bf5; }
+.todo-switch input:checked + .todo-switch-track { background: #444444; }
 .todo-switch input:checked + .todo-switch-track .todo-switch-dot { transform: translateX(11px); }
 .todo-switch-text { font-size: 10px; color: #888; white-space: nowrap; }
 
-/* 月份头：‹ 2026年12月 › */
+/* 日历卡片：一整块浅灰圆角面板，把月历和下方清单分成两个层次 */
+.todo-cal {
+  padding: 8px 8px 7px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, #f7f8f9 0%, #f2f3f5 100%);
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.04);
+}
+
+/* 月份头：月份标题靠左（点它回到今天），翻月箭头并排靠右 */
 .todo-cal-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin-bottom: 4px;
+  padding: 0 0 0 1px;
+  margin-bottom: 6px;
 }
-.todo-nav {
-  width: 20px;
-  height: 20px;
-  flex: none;
-  border: none;
-  background: transparent;
-  color: #999;
-  font-size: 14px;
-  line-height: 1;
-  border-radius: 50%;
-  cursor: pointer;
-  padding: 0;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-.todo-nav:hover { background: #f0f0f0; color: #333; }
 .todo-month {
   border: none;
   background: transparent;
-  padding: 2px 8px;
-  border-radius: 6px;
-  font-size: 12px;
+  padding: 3px 7px;
+  margin-left: -4px;
+  border-radius: 8px;
+  font-size: 13.5px;
   font-weight: 600;
-  color: #444;
+  color: #2e2e2e;
+  letter-spacing: 0.2px;
+  line-height: 1.2;
   cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
 }
-.todo-month:hover { background: #f0f0f0; }
+.todo-month:hover { background: #e8eaed; color: #222222; }
+.todo-cal-nav {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.todo-nav {
+  width: 22px;
+  height: 22px;
+  flex: none;
+  border: none;
+  background: transparent;
+  color: #8b95a7;
+  font-size: 15px;
+  line-height: 1;
+  border-radius: 7px;
+  cursor: pointer;
+  padding: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+.todo-nav:hover { background: #e8eaed; color: #333333; }
 
-/* 日历网格：7 列，格子 28 高 */
+/* 周标题：紧凑一行，周末略作区分 */
 .todo-week {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
+  margin-bottom: 2px;
 }
 .todo-week span {
   text-align: center;
-  font-size: 10px;
-  color: #b0b0b0;
-  line-height: 16px;
+  font-size: 10.5px;
+  font-weight: 500;
+  color: #9aa0a8;
+  line-height: 18px;
+  letter-spacing: 0.5px;
 }
+.todo-week span:nth-child(n+6) { color: #7f858d; }
+
+/* 日期网格：每列 1fr，格子里放 30×30 圆形按钮 */
 .todo-grid {
   display: grid;
   grid-template-columns: repeat(7, 1fr);
-  gap: 2px;
-  margin-bottom: 2px;
+  row-gap: 2px;
+  justify-items: center;
 }
 .todo-cell {
   position: relative;
-  height: 28px;
+  width: 30px;
+  height: 30px;
   border: none;
-  border-radius: 7px;
+  border-radius: 50%;
   background: transparent;
-  color: #444;
-  font-size: 11px;
+  color: #3a3a3a;
+  font-size: 12px;
+  font-weight: 500;
   padding: 0;
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: center;
+  transition: background 0.12s ease, color 0.12s ease;
 }
-.todo-cell:hover { background: #f2f2f2; }
-.todo-cell.blank { cursor: default; background: transparent; }
-.todo-cell.today { color: #4c8bf5; font-weight: 700; }
-.todo-cell.sel { background: #4c8bf5; color: #fff; font-weight: 700; }
-.todo-cell.sel:hover { background: #4c8bf5; }
-/* 有 todo 的小圆点；过去的日子点成浅灰，表示已完成的历史记录 */
+.todo-cell:hover { background: #e8eaed; }
+.todo-cell.blank { cursor: default; pointer-events: none; }
+.todo-cell.blank:hover { background: transparent; }
+/* 过去的日子字色降淡，提示是已完成的历史记录 */
+.todo-cell.past { color: #9aa0a8; }
+/* 今天：淡灰圆底 + 主题色加粗；被选中时由 .sel 接管为实心主题色圆 */
+.todo-cell.today { color: #444444; font-weight: 700; background: #e2e4e7; }
+.todo-cell.today:hover { background: #d8dbdf; }
+.todo-cell.sel,
+.todo-cell.sel:hover {
+  background: linear-gradient(180deg, #5a5a5a 0%, #444444 100%);
+  color: #fff;
+  font-weight: 700;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
+}
+/* 有待办的小圆点：未完成用主题色、当天全部完成转浅灰；过去与选中再各自降淡 / 反白 */
 .todo-cell .dot {
   position: absolute;
   bottom: 3px;
@@ -1551,18 +1588,36 @@ body.menu-open .ctx-item { cursor: default; }
   width: 3px;
   height: 3px;
   border-radius: 50%;
-  background: #4c8bf5;
+  background: #444444;
 }
-.todo-cell.sel .dot { background: #fff; }
+.todo-cell .dot.done { background: #b6b9be; }
+.todo-cell.today .dot { background: #444444; }
+.todo-cell.past .dot { background: #b0b3b8; }
+.todo-cell.sel .dot,
+.todo-cell.sel .dot.done { background: #fff; }
 
 .todo-day-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  margin: 10px 0 7px;
+  margin: 11px 2px 7px;
 }
-.todo-day-label { font-size: 11px; font-weight: 600; color: #444; }
-.todo-stat { font-size: 10px; color: #a8a8a8; }
+.todo-day-label {
+  display: inline-flex;
+  align-items: center;
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #2e2e2e;
+}
+.todo-day-label::before {
+  content: '';
+  width: 3px;
+  height: 11px;
+  border-radius: 2px;
+  background: linear-gradient(180deg, #666666 0%, #444444 100%);
+  margin-right: 6px;
+}
+.todo-stat { font-size: 10px; color: #a3a3a3; }
 
 /* 当日清单：一行 35px 左右，超过 4 条内部滚动，不把气泡撑高 */
 .todo-list {
@@ -1599,7 +1654,7 @@ body.menu-open .ctx-item { cursor: default; }
   justify-content: center;
   transition: border-color 0.12s, background 0.12s;
 }
-.todo-check:hover { border-color: #4c8bf5; }
+.todo-check:hover { border-color: #444444; }
 .todo-text {
   flex: 1;
   font-size: 12.5px;
@@ -1646,8 +1701,8 @@ body.menu-open .ctx-item { cursor: default; }
 /* 已完成：实心勾 + 灰字 + 删除线 */
 .todo-item.done { background: #f2f4f7; }
 .todo-item.done .todo-check {
-  background: #4c8bf5;
-  border-color: #4c8bf5;
+  background: #444444;
+  border-color: #444444;
   color: #fff;
 }
 .todo-item.done .todo-text { color: #b0b0b0; text-decoration: line-through; }
@@ -1674,3 +1729,309 @@ body.menu-open .ctx-item { cursor: default; }
   color: #a08a6a;
   line-height: 1.5;
 }
+
+/* ===== 豆包登录气泡：下载进度 → 扫码登录 → 登录成功 / 账号 ===== */
+.doubao-bubble { width: 320px; }
+.doubao-bubble .bubble-title { font-size: 12px; }
+.doubao-body {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 2px 4px;
+}
+.doubao-stage {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+}
+.doubao-stage.hidden { display: none; }
+.doubao-text {
+  font-size: 12px;
+  color: #444;
+  text-align: center;
+  line-height: 1.55;
+}
+.doubao-sub {
+  font-size: 11px;
+  color: #999;
+  text-align: center;
+  line-height: 1.4;
+}
+.doubao-bar { width: 100%; }
+.doubao-qr-box {
+  width: 188px;
+  height: 188px;
+  box-sizing: border-box;
+  padding: 6px;
+  background: #fff;
+  border: 1px solid #ececec;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.doubao-qr-box img {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  display: block;
+  image-rendering: pixelated;
+}
+.doubao-actions {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+}
+.doubao-success {
+  width: 42px;
+  height: 42px;
+  border-radius: 50%;
+  background: #eaf7ee;
+  color: #3a9d5d;
+  font-size: 22px;
+  font-weight: 700;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.doubao-account,
+.doubao-account-name {
+  font-size: 12px;
+  color: #333;
+  text-align: center;
+  word-break: break-all;
+  line-height: 1.5;
+}
+.doubao-account-name { font-weight: 600; }
+.doubao-error-text {
+  font-size: 12px;
+  color: #d9534f;
+  text-align: center;
+  word-break: break-word;
+  line-height: 1.55;
+}
+.doubao-nick-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 9px;
+  border: 1px solid #ddd;
+  border-radius: 8px;
+  font-size: 13px;
+  color: #333;
+  outline: none;
+  background: #fff;
+}
+.doubao-nick-input:focus { border-color: #888; }
+
+/* ===== 聊天气泡：DPT 助手（豆包 CLI） ===== */
+.chat-bubble { width: 340px; padding: 10px 12px 12px; }
+.chat-bubble .bubble-title { font-size: 12px; }
+.chat-clear { font-size: 10px; margin-right: 2px; }
+.chat-body { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; }
+.chat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  height: 280px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 2px 2px 2px 0;
+}
+/* 滚动条：只保留滑块本身，去掉上下箭头按钮、轨道与底盒 */
+.chat-list::-webkit-scrollbar,
+.chat-input::-webkit-scrollbar { width: 4px; height: 4px; background: transparent; }
+.chat-list::-webkit-scrollbar-track,
+.chat-list::-webkit-scrollbar-track-piece,
+.chat-input::-webkit-scrollbar-track,
+.chat-input::-webkit-scrollbar-track-piece { background: transparent; border: none; box-shadow: none; }
+.chat-list::-webkit-scrollbar-thumb,
+.chat-input::-webkit-scrollbar-thumb { background: #d2cdc5; border-radius: 4px; border: none; }
+.chat-list::-webkit-scrollbar-thumb:hover,
+.chat-input::-webkit-scrollbar-thumb:hover { background: #bab4aa; }
+.chat-list::-webkit-scrollbar-button,
+.chat-input::-webkit-scrollbar-button { display: none; width: 0; height: 0; background: transparent; }
+.chat-list::-webkit-scrollbar-corner,
+.chat-input::-webkit-scrollbar-corner { background: transparent; }
+.chat-empty {
+  margin: auto;
+  font-size: 11.5px;
+  color: #999;
+  line-height: 1.65;
+  text-align: center;
+  padding: 12px 10px;
+}
+.chat-row { display: flex; flex-direction: column; align-items: flex-start; gap: 3px; max-width: 92%; }
+.chat-row.user { align-self: flex-end; align-items: flex-end; }
+.chat-msg {
+  font-size: 12px;
+  line-height: 1.6;
+  padding: 7px 10px;
+  border-radius: 10px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  color: #333;
+  background: #f5f5f5;
+}
+.chat-row.user .chat-msg { background: #333; color: #fff; }
+.chat-row.error .chat-msg { background: #fdf0ef; color: #c0392b; }
+/* 助手回复按 Markdown 渲染：普通换行由 DOM 控制，不再用 pre-wrap 保留源码换行 */
+.chat-msg.md { white-space: normal; }
+.chat-msg.md > :first-child { margin-top: 0; }
+.chat-msg.md > :last-child { margin-bottom: 0; }
+.chat-msg.md strong { font-weight: 700; color: #1f1f1f; }
+.chat-msg.md em { font-style: italic; }
+.chat-msg.md del { text-decoration: line-through; opacity: 0.75; }
+.chat-msg.md .chat-md-p { margin: 0 0 6px; }
+.chat-msg.md .chat-md-h { font-weight: 700; color: #1f1f1f; line-height: 1.45; margin: 8px 0 4px; }
+.chat-msg.md .chat-md-h1 { font-size: 15px; }
+.chat-msg.md .chat-md-h2 { font-size: 14px; }
+.chat-msg.md .chat-md-h3 { font-size: 13px; }
+.chat-msg.md .chat-md-h4,
+.chat-msg.md .chat-md-h5,
+.chat-msg.md .chat-md-h6 { font-size: 12px; }
+.chat-msg.md ul,
+.chat-msg.md ol { margin: 2px 0 6px; padding-left: 17px; }
+.chat-msg.md li { margin: 1px 0; }
+.chat-msg.md li > ul,
+.chat-msg.md li > ol { margin: 1px 0; }
+.chat-msg.md code {
+  font-family: Consolas, "Cascadia Mono", monospace;
+  font-size: 11px;
+  background: rgba(0, 0, 0, 0.07);
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.chat-msg.md .chat-md-pre {
+  margin: 4px 0 6px;
+  padding: 7px 8px;
+  background: #2b2b2b;
+  color: #f5f5f5;
+  border-radius: 6px;
+  overflow-x: auto;
+  white-space: pre;
+  font-size: 11px;
+  line-height: 1.5;
+}
+.chat-msg.md .chat-md-pre code { background: transparent; padding: 0; border-radius: 0; color: inherit; font-size: inherit; }
+.chat-msg.md .chat-md-quote {
+  margin: 4px 0 6px;
+  padding: 2px 0 2px 8px;
+  border-left: 2px solid #c9c3b8;
+  color: #666;
+}
+.chat-msg.md .chat-md-hr { border: none; border-top: 1px solid #ddd; margin: 8px 0; }
+.chat-msg.md .chat-md-table-wrap { margin: 4px 0 6px; overflow-x: auto; max-width: 100%; }
+.chat-msg.md .chat-md-table { border-collapse: collapse; font-size: 11px; line-height: 1.5; }
+.chat-msg.md .chat-md-table th,
+.chat-msg.md .chat-md-table td { border: 1px solid #ddd; padding: 3px 6px; text-align: left; vertical-align: top; }
+.chat-msg.md .chat-md-table th { background: rgba(0, 0, 0, 0.045); font-weight: 700; }
+.chat-msg.md .chat-md-a { color: #2563eb; text-decoration: underline; word-break: break-all; }
+.chat-md-pre::-webkit-scrollbar { height: 4px; background: transparent; }
+.chat-md-pre::-webkit-scrollbar-track { background: transparent; border: none; }
+.chat-md-pre::-webkit-scrollbar-thumb { background: rgba(255, 255, 255, 0.35); border-radius: 4px; border: none; }
+.chat-md-pre::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.chat-md-table-wrap::-webkit-scrollbar { height: 4px; background: transparent; }
+.chat-md-table-wrap::-webkit-scrollbar-track { background: transparent; border: none; }
+.chat-md-table-wrap::-webkit-scrollbar-thumb { background: #d2cdc5; border-radius: 4px; border: none; }
+.chat-md-table-wrap::-webkit-scrollbar-button { display: none; width: 0; height: 0; }
+.chat-msg-atts { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-msg-att {
+  font-size: 10px;
+  color: #666;
+  background: #f4f4f4;
+  border: 1px solid #e8e8e8;
+  border-radius: 6px;
+  padding: 1px 6px;
+  max-width: 200px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.chat-typing { font-size: 11px; color: #888; padding: 2px; }
+
+/* 输入区：附件 / 文本域 / 提示 / 发送都在同一张圆角输入卡里（参考图二：上方文本域 + 下方工具条） */
+.chat-composer {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px 9px 7px;
+  border: 1px solid #ddd;
+  border-radius: 14px;
+  background: #fff;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+.chat-composer:focus-within { border-color: #8f8a82; box-shadow: 0 0 0 2px rgba(0, 0, 0, 0.045); }
+.chat-input {
+  width: 100%;
+  min-height: 24px;
+  max-height: 80px;
+  box-sizing: border-box;
+  padding: 1px 3px;
+  border: none;
+  border-radius: 0;
+  outline: none;
+  background: transparent;
+  color: #333;
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.55;
+  resize: none;
+  overflow-y: auto;
+}
+.chat-input::placeholder { color: #aaa; }
+.chat-input:focus { border: none; background: transparent; }
+.chat-input:disabled { opacity: 0.6; }
+.chat-composer-bar { display: flex; align-items: center; gap: 8px; }
+.chat-attach-row { display: flex; flex-wrap: wrap; gap: 5px; padding: 0 2px; }
+.chat-attach-row.hidden { display: none; }
+.chat-attach-chip {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  font-size: 10px;
+  color: #555;
+  background: #f5f3ee;
+  border: 1px solid #e6e2d9;
+  border-radius: 7px;
+  padding: 2px 4px 2px 7px;
+}
+.chat-attach-chip span { max-width: 170px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-attach-x { border: none; background: transparent; color: #999; font-size: 12px; line-height: 1; cursor: pointer; padding: 0 2px; }
+.chat-attach-x:hover { color: #d9534f; }
+.chat-attach-btn {
+  flex: none;
+  height: 26px;
+  padding: 0 11px;
+  border: 1px solid #e4e1db;
+  border-radius: 999px;
+  background: #f7f5f1;
+  color: #555;
+  font-size: 11px;
+  line-height: 24px;
+  cursor: pointer;
+}
+.chat-attach-btn:hover { background: #efece5; border-color: #d8d4cc; color: #333; }
+.chat-attach-btn:disabled { opacity: 0.5; cursor: default; }
+.chat-send {
+  margin-left: auto;
+  flex: none;
+  height: 28px;
+  padding: 0 15px;
+  border: none;
+  border-radius: 999px;
+  background: #2f2f2f;
+  color: #fff;
+  font-size: 11px;
+  line-height: 28px;
+  cursor: pointer;
+  transition: background 0.15s, opacity 0.15s;
+}
+.chat-send:hover:not(:disabled) { background: #111; }
+.chat-send:disabled { opacity: 0.35; cursor: default; }
+.chat-hint { padding: 0 3px; font-size: 10px; color: #999; line-height: 1.5; word-break: break-word; }
+.chat-hint:empty { display: none; }
+.chat-hint.err { color: #d9534f; }

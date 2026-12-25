@@ -5,7 +5,7 @@
 <title>今日待办</title>
 <style>
   :root {
-    --ok: #4c8bf5;
+    --ok: #444444;
   }
   /* 两套配色：Rust 那边每 2 秒采一次窗户外侧的桌面亮度，亮背景走浅色玻璃、
      暗背景走深色玻璃，这样压在白色壁纸和黑色终端上都能看清。 */
@@ -30,6 +30,7 @@
     --ink-3: rgba(255, 255, 255, 0.5);
     --line: rgba(255, 255, 255, 0.13);
     --accent: rgba(255, 255, 255, 0.72);
+    --ok: rgba(255, 255, 255, 0.88);
     --card-a: rgba(24, 26, 31, 0.42);
     --card-b: rgba(24, 26, 31, 0.26);
     --edge: rgba(255, 255, 255, 0.10);
@@ -138,6 +139,10 @@
   }
   .item.done .chk { background: var(--ok); border-color: var(--ok); }
   .item.done .chk::after { opacity: 1; }
+  /* 深色玻璃下主题色反白：浅灰实心圆配深色勾，避免 #444 融进深色背景 */
+  body[data-tone="dark"] .item.done .chk::after {
+    background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 10 10' fill='none' stroke='%2325272b' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'><path d='M1.8 5.2 4 7.4 8.2 3.2'/></svg>");
+  }
   .txt { flex: 1; min-width: 0; line-height: 1.5; word-break: break-word; white-space: pre-wrap; }
   .item.done .txt { color: var(--ink-3); text-decoration: line-through; text-decoration-color: currentColor; }
 

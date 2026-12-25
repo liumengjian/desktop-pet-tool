@@ -58,6 +58,8 @@ mod cleanup;
 mod display;
 mod docs;
 mod docdate;
+mod doubao;
+mod chat;
 mod drop_target;
 mod extract;
 mod face;
@@ -126,7 +128,7 @@ struct Config {
     /// 桌面主体样式："ball"（悬浮球，默认）| "pet"（动态宠物）。
     #[serde(default = "default_pet_style")]
     pet_style: String,
-    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat" | "ragdoll" | "bluecat" | "goldcat" | "golden" | "calico" | "corgi"。
+    /// 选中的宠物 id："lihua"（默认，狸花猫）| "bichon" | "jianzhou" | "cowcat" | "orangecat" | "ragdoll" | "bluecat" | "goldcat" | "golden" | "calico" | "corgi" | "silvercat"。
     #[serde(default = "default_pet_id")]
     pet_id: String,
     /// 上次检查更新的 Unix 时间戳（秒），0 = 从未检查过。只用于「启动补查」判断。
@@ -1610,6 +1612,22 @@ fn open_translate(app: &AppHandle) {
     }
 }
 
+/// 让悬浮球把「豆包登录」气泡弹出来（菜单 / 左键复用同一个入口）。
+fn open_doubao(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("doubao-open", ());
+    }
+}
+
+/// 让悬浮球把「聊天」气泡弹出来（DPT 助手，豆包 CLI）。
+fn open_chat(app: &AppHandle) {
+    if let Some(w) = app.get_webview_window("main") {
+        let _ = w.show();
+        let _ = w.emit("chat-open", ());
+    }
+}
+
 /// 让悬浮球把「屏幕亮度」气泡弹出来（菜单 / 左键复用同一个入口）。
 fn open_display(app: &AppHandle) {
     if let Some(w) = app.get_webview_window("main") {
@@ -1639,6 +1657,8 @@ const TOOL_MENU_IDS: &[&str] = &[
     "room",
     "datefix",
     "todo",
+    "chat",
+    "doubao",
     "junk",
     "large",
     "cdrive",
@@ -1712,6 +1732,14 @@ fn run_tool_menu_item(app: &AppHandle, id: &str) -> bool {
         }
         "todo" => {
             todo::open_todo(app);
+            true
+        }
+        "chat" => {
+            open_chat(app);
+            true
+        }
+        "doubao" => {
+            open_doubao(app);
             true
         }
         "display" => {
@@ -2078,12 +2106,25 @@ fn context_menu_items(app: &AppHandle, cfg: &Config) -> Vec<MenuEntry> {
         ],
     );
 
+    // AI 助手：豆包登录 + 聊天单独成一个模块，跟上面的工具分组区分开
+    let assistant = menu_group(
+        "assistant",
+        i18n::t("AI 助手", "AI assistant"),
+        "ai",
+        vec![
+            menu_item("chat", i18n::t("聊天", "Chat"), "chat"),
+            // 未登录显示「豆包登录」，登录后只显示「豆包已登录」
+            menu_item("doubao", doubao::menu_label(app), "doubao"),
+        ],
+    );
+
     let mut root = vec![
         system,
         daily,
         business,
         // 今日待办是独立的一级入口（排在业务工具后面），点一下直接开窗，没有子项
         menu_item("todo", i18n::t("今日待办", "Today's todos"), "todo"),
+        assistant,
         menu_sep(),
     ];
     root.push(menu_item(
@@ -2160,6 +2201,8 @@ fn context_menu_model(app: AppHandle, state: State<AppState>) -> ContextMenu {
             items: Vec::new(),
         };
     }
+    // 豆包登录态缓存超过 25 秒时后台刷新一次，不阻塞这次右键弹出（本次用旧值，下次右键就是新值）
+    doubao::maybe_refresh(&app);
     let cfg = state.config.lock().unwrap().clone();
     ContextMenu {
         licensed: true,
@@ -2587,6 +2630,7 @@ pub fn run() {
         .manage(cleanup::CleanupState::default())
         .manage(filesearch::SearchState::default())
         .manage(shred::ShredState::default())
+        .manage(doubao::DoubaoState::default())
         .setup(|app| {
             // 安装期预下载：NSIS 钩子以 --fetch-pdf-deps 拉起本程序，只拉取外置依赖后退出，
             // 不建窗口/托盘。退出码 0 = 就绪；非 0 = 失败，安装器跳过、首启再补下载。
@@ -2733,6 +2777,8 @@ pub fn run() {
             let _ = note::warmup(app.handle());
             // 今日待办：按配置恢复桌面悬浮窗，并开始 0 点跨日巡检
             todo::start(app.handle());
+            // 豆包登录态：启动后后台查一次（右键菜单文案用缓存，不阻塞菜单弹出）
+            doubao::startup(app.handle().clone());
             display::apply_saved(app.handle());
             start_global_tracking(app.handle().clone());
             // 授权每日复核：本地 0 点 + 启动补检，发现码被作废/解绑就回到未激活
@@ -2796,6 +2842,15 @@ pub fn run() {
             translate::tr_status,
             translate::tr_download,
             translate::tr_open_outdir,
+            doubao::doubao_status,
+            doubao::doubao_install,
+            doubao::doubao_login,
+            doubao::doubao_cancel_login,
+            doubao::doubao_logout,
+            chat::chat_list,
+            chat::chat_pick_attachments,
+            chat::chat_send,
+            chat::chat_clear,
             face::face_pick_group,
             face::face_inspect,
             face::face_status,
@@ -2899,7 +2954,15 @@ pub fn run() {
             display::display_apply,
             display::display_reset
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app, event| {
+            if matches!(
+                event,
+                tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+            ) {
+                doubao::stop_acp(app);
+            }
+        });
 }
 

@@ -73,7 +73,7 @@ const ball = EmotionBall.create('#eb-render', {
 // 素材约定：ui/pets/<id>/ 下，1024×1024 统一画布、脚底锚点居中底对齐；
 // 动作视频是带 alpha 通道的 VP9 WebM（体积小、WebView2 硬解），静帧 rest.png 兜底。
 const PET_DISPLAY_SIZE = 160; // 宠物在桌面上的显示边长（CSS px），与球径设置无关
-const PET_IDS = ['lihua', 'bichon', 'jianzhou', 'cowcat', 'orangecat', 'ragdoll', 'bluecat', 'goldcat', 'golden', 'calico', 'corgi'];
+const PET_IDS = ['lihua', 'bichon', 'jianzhou', 'cowcat', 'orangecat', 'ragdoll', 'bluecat', 'goldcat', 'golden', 'calico', 'corgi', 'silvercat'];
 // 每个动作由 1~N 段片段顺序组成：[文件名, 是否循环]
 // - 循环片段用「正放+倒放」重编码（key_video.py --pingpong），首尾严格无缝；
 // - 非循环片段播完自动进下一段；链的末尾播完自动回 idle；
@@ -386,6 +386,8 @@ const PANEL_ELS = {
   shred: document.getElementById('shredBubble'),
   disp: document.getElementById('dispBubble'),
   todo: document.getElementById('todoBubble'),
+  chat: document.getElementById('chatBubble'),
+  doubao: document.getElementById('doubaoBubble'),
 };
 const PANEL_OF_EL = new Map();
 Object.keys(PANEL_ELS).forEach((key) => {
@@ -485,11 +487,43 @@ const todo = {
   picked: false,                            // 用户手动选过日子/翻过月：关掉再开要保持住
 };
 
+// 豆包登录气泡状态：和 todo 一样声明在靠前位置，供悬浮判定 / 点击收起 / 失焦收起读取
+// stage: checking | install | qr-wait | qr | success | account | error
+const db = {
+  open: false,
+  stage: 'checking',
+  phase: '',          // 安装阶段：download | verify | extract | done | error
+  percent: 0,
+  received: 0,
+  total: 0,
+  qr: '',             // 二维码图片 data URL
+  error: '',
+  gen: 0,             // 当前登录会话代号（丢弃过期事件）
+  logging: false,     // 登录进程运行中（获取 / 等待扫码）
+  installing: false,  // 组件下载解压中
+  retry: 'status',    // 出错后「重试」的动作：status | install | login
+  logoutBusy: false,
+};
+
+// 聊天气泡状态：和 todo / db 一样声明在靠前位置，供悬浮判定 / 点击收起 / 失焦收起读取
+const chat = {
+  open: false,
+  loading: false,
+  sending: false,
+  reqSeq: 0,
+  messages: [],       // 来自后端数据库的聊天记录
+  attachments: [],    // 待发送附件：{ path, name, size }
+  err: '',            // 底部提示（错误 / 状态）
+  errKind: '',        // '' | 'err'
+  draft: '',          // 生成失败时保留的输入
+  lastH: 0,
+};
+
 // 任一工具气泡 / 输入气泡处于展开状态时，悬浮球不再显示拖拽抓手光标，
 // 恢复系统默认箭头（抓手只在没有打开菜单、可直接拖动小球时出现）。
 function anyPanelOpen() {
   return expanded || docs.open || face.open || album.open || idcard.open || rail.open || room.open
-    || wm.open || fs.open || shred.open || disp.open || trState.open || todo.open;
+    || wm.open || fs.open || shred.open || disp.open || trState.open || todo.open || chat.open || db.open;
 }
 
 // 提示气泡（「临时文件夹已清理」「已复制」这类一行提示）和面板共用同一块可见区域。
@@ -510,6 +544,8 @@ let docsSuppressUntil = 0;
 // 翻译的「选择文档」同样会打开系统选择框，期间不能把翻译气泡当成「点空白」收掉
 let trPickerOpen = false;
 let trSuppressUntil = 0;
+let chatPickerOpen = false;
+let chatSuppressUntil = 0;
 
 // ===== 消息提示气泡（清理完成、复制成功等，对话冒泡样式） =====
 let msgTimer = null;
@@ -995,7 +1031,7 @@ async function expand(mode = 'url') {
     return;
   }
   // 文档面板 / 人脸比对气泡与输入气泡互斥：先把面板收起再展开，否则两块气泡会叠在同一位置
-  if (docs.open || dd.open || ip.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || trState.open || todo.open) {
+  if (docs.open || dd.open || ip.open || face.open || wm.open || fs.open || shred.open || album.open || idcard.open || exState.open || rail.open || room.open || disp.open || trState.open || todo.open || db.open) {
     if (docs.open) hideDocsPanel();
     if (dd.open) hideDdPanel();
     if (ip.open) hideIpPanel();
@@ -1011,6 +1047,8 @@ async function expand(mode = 'url') {
     if (disp.open) hideDispPanel();
     if (trState.open) hideTrPanel();
     if (todo.open) hideTodoPanel();   // 输入气泡要占这个位置，提醒气泡也得先让开
+    if (chat.open) hideChatPanel();
+    if (db.open) hideDoubaoPanel();
     // 等面板退场（200ms）再缩窗口，否则 320 宽的面板会在淡出途中被 264 的窗口裁掉左边一截
     await new Promise((r) => setTimeout(r, BUBBLE_HIDE_MS));
   }
@@ -1051,7 +1089,7 @@ let downPos = null;
 
 // 可交互元素（输入框/按钮/气泡/右键菜单）不参与拖动
 function isInteractive(el) {
-  return !!el.closest('input, textarea, button, .mini-close, #bubble, #docsBubble, #ddBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #albumBubble, #idcardBubble, #exBubble, #railBubble, #dispBubble, #trBubble, #msgBubble, #ctxMenu');
+  return !!el.closest('input, textarea, button, .mini-close, #bubble, #docsBubble, #ddBubble, #faceBubble, #wmBubble, #fsBubble, #shredBubble, #albumBubble, #idcardBubble, #exBubble, #railBubble, #dispBubble, #trBubble, #todoBubble, #chatBubble, #doubaoBubble, #msgBubble, #ctxMenu');
 }
 
 document.addEventListener('mousedown', (e) => {
@@ -1119,6 +1157,8 @@ document.addEventListener('mouseup', (e) => {
         if (disp.open) hideDispPanel();
         if (trState.open) hideTrPanel();
         if (todo.open) hideTodoPanel();
+        if (chat.open) hideChatPanel();
+        if (db.open) hideDoubaoPanel();
         if (expanded) collapse();
       };
       window.api.openLastTool()
@@ -1136,6 +1176,8 @@ document.addEventListener('mouseup', (e) => {
       && !e.target.closest('#dispBubble')
       && !e.target.closest('#trBubble')
       && !e.target.closest('#todoBubble')
+      && !e.target.closest('#chatBubble')
+      && !e.target.closest('#doubaoBubble')
       && !e.target.closest('#msgBubble')) {
       // 点击窗口内空白（气泡以外）→ 收起气泡与文档面板
       if (expanded) collapse();
@@ -1154,6 +1196,8 @@ document.addEventListener('mouseup', (e) => {
       if (disp.open) hideDispPanel();
       if (trState.open) hideTrPanel();
       if (todo.open) hideTodoPanel();
+      if (chat.open) hideChatPanel();
+      if (db.open) hideDoubaoPanel();
     }
   }
 });
@@ -1212,6 +1256,9 @@ const CTX_ICONS = {
   extract: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h3l1.5 2h5A1.5 1.5 0 0 1 16 8.5v5A1.5 1.5 0 0 1 14.5 15H5a1.5 1.5 0 0 1-1.5-1.5Z"/><path d="M10 9.2v3.6M8.3 11.2 10 12.9l1.7-1.7"/>',
   note: '<path d="M3.5 7.5V5.2a1.7 1.7 0 0 1 1.7-1.7h2.3M12.5 3.5h2.3a1.7 1.7 0 0 1 1.7 1.7v2.3M16.5 12.5v2.3a1.7 1.7 0 0 1-1.7 1.7h-2.3M7.5 16.5H5.2a1.7 1.7 0 0 1-1.7-1.7v-2.3"/><circle cx="10" cy="10" r="2.4"/>',
   todo: '<rect x="3.5" y="4.8" width="13" height="11.4" rx="2"/><path d="M3.5 8.2h13"/><path d="M6.9 3.4v2.6M13.1 3.4v2.6"/><path d="M7.3 11.6l1.4 1.4 3.1-3.1"/>',
+  ai: '<path d="M9.4 3.4 10.9 7.6l4.2 1.5-4.2 1.5-1.5 4.2-1.5-4.2-4.2-1.5 4.2-1.5Z"/><path d="M15.2 13l.6 1.6 1.6.6-1.6.6-.6 1.6-.6-1.6-1.6-.6 1.6-.6Z"/>',
+  chat: '<path d="M3.6 5.6A2.1 2.1 0 0 1 5.7 3.5h8.6a2.1 2.1 0 0 1 2.1 2.1v5.8a2.1 2.1 0 0 1-2.1 2.1H9.2l-3.6 2.9v-2.9h-.1a1.9 1.9 0 0 1-1.9-1.9Z"/><path d="M7 7.6h6M7 10.4h3.8"/>',
+  doubao: '<rect x="3.8" y="6.3" width="12.4" height="9.6" rx="2.8"/><path d="M10 3.3v3"/><circle cx="10" cy="2.9" r="0.9"/><path d="M7.7 10.3h.01M12.3 10.3h.01"/><path d="M8.1 13h3.8"/>',
   rail: '<rect x="5" y="3.2" width="10" height="10.6" rx="2.6"/><path d="M5 9.6h10"/><path d="M7.6 6.2h4.8"/><path d="M7.2 13.8 5.6 16.6M12.8 13.8l1.6 2.8"/><circle cx="7.6" cy="11.6" r="0.9"/><circle cx="12.4" cy="11.6" r="0.9"/>',
   room: '<rect x="3.4" y="4.4" width="13.2" height="11.2" rx="1.8"/><path d="M3.4 8.2h13.2M8.4 8.2v7.4"/>',
   datefix: '<rect x="3.6" y="4.8" width="12.8" height="11.6" rx="2"/><path d="M3.6 8.4h12.8"/><path d="M7.2 3.3v2.7M12.8 3.3v2.7"/><path d="M6.9 11.3h2.2M6.9 13.7h4.6"/>',
@@ -1595,6 +1642,7 @@ document.addEventListener('keydown', (e) => {
   if (rail.open) hideRailPanel();
   if (room.open) hideRoomPanel();
   if (disp.open) hideDispPanel();
+  if (db.open) hideDoubaoPanel();
 });
 
 // ===== 随机表情池 =====
@@ -1967,6 +2015,7 @@ window.api.onOutsideClick(() => {
   if (railPickerOpen || Date.now() < railSuppressUntil) return;
   if (roomPickerOpen || Date.now() < roomSuppressUntil) return;
   if (trPickerOpen || Date.now() < trSuppressUntil) return;
+  if (chatPickerOpen || Date.now() < chatSuppressUntil) return;
   if (ddPickerOpen || Date.now() < ddSuppressUntil) return;
   if (ipPickerOpen || Date.now() < ipSuppressUntil) return;
   if (expanded) collapse();
@@ -1985,6 +2034,8 @@ window.api.onOutsideClick(() => {
   if (disp.open) hideDispPanel();
   if (trState.open) hideTrPanel();
   if (todo.open) hideTodoPanel();
+  if (chat.open) hideChatPanel();
+  if (db.open) hideDoubaoPanel();
 });
 
 // 所有声明就绪后启动空闲睡觉计时（2 分钟无点击触发睡觉）
@@ -2166,6 +2217,8 @@ async function hideOtherToolBubbles(except) {
   if (except !== 'disp' && disp.open) { hideDispPanel(); any = true; }
   if (except !== 'tr' && trState.open) { hideTrPanel(); any = true; }
   if (except !== 'todo' && todo.open) { hideTodoPanel(); any = true; }
+  if (except !== 'chat' && chat.open) { hideChatPanel(); any = true; }
+  if (except !== 'doubao' && db.open) { hideDoubaoPanel(); any = true; }
   // 消息提示气泡也占同一个位置，一并退场
   if (!msgBubble.classList.contains('hidden')) {
     bubbleHide(msgBubble);
@@ -7844,9 +7897,12 @@ function todoRender() {
     cell.textContent = String(d);
     if (dayStr === todo.today) cell.classList.add('today');
     if (dayStr === todo.day) cell.classList.add('sel');
-    if (todoItemsOf(dayStr).length) {
+    if (dayStr < todo.today) cell.classList.add('past');
+    const dayItems = todoItemsOf(dayStr);
+    if (dayItems.length) {
       const dot = document.createElement('span');
-      dot.className = 'dot';
+      // 当天待办全部完成时圆点转淡，一眼区分「有未完成」和「已清完」
+      dot.className = 'dot' + (dayItems.every((it) => it.done) ? ' done' : '');
       cell.appendChild(dot);
     }
     cells.appendChild(cell);
@@ -7982,6 +8038,329 @@ async function openTodoPanel() {
   todoRender();
   await todoLayout();
   todoLoadMonth();
+}
+
+// ===== 豆包登录气泡：自动下载豆包 CLI → 后台扫码登录 → 气泡里展示二维码 / 成功提示 =====
+async function openDoubaoPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('doubao');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+
+  // 每次打开都回到「检查状态」：已登录 → 账号页；已装未登录 → 重新出二维码（旧进程已随上次收起结束）；
+  // 没装或装到一半 → 继续安装（后台安装线程不受气泡开关影响）
+  db.open = true;
+  db.gen = 0; db.logging = false; db.logoutBusy = false;
+  db.retry = 'status'; db.error = ''; db.qr = '';
+  if (!db.installing) { db.phase = ''; db.percent = 0; db.received = 0; db.total = 0; }
+  db.stage = db.installing ? 'install' : 'checking';
+  dbRender();
+  await dbLayout();
+  if (db.installing) { dbRender(); await dbLayout(); return; }
+  try {
+    await dbResumeFromStatus();
+  } catch (err) {
+    if (!db.open) return;
+    db.stage = 'error';
+    db.retry = 'status';
+    db.error = String(err && err.message ? err.message : err);
+    dbRender();
+    await dbLayout();
+  }
+}
+
+async function dbResumeFromStatus() {
+  const status = await invoke('doubao_status').catch((err) => {
+    console.error('检查豆包状态失败', err);
+    return null;
+  });
+  if (!db.open) return;
+  db.retry = 'login';
+  if (status && status.loggedIn) {
+    db.stage = 'account';
+    dbRender();
+    await dbLayout();
+    return;
+  }
+  if (!status || !status.installed) {
+    await dbStartInstall();
+  } else {
+    await dbStartLogin();
+  }
+}
+
+async function dbStartInstall() {
+  if (db.installing) return;
+  db.installing = true;
+  db.retry = 'install';
+  db.stage = 'install';
+  db.phase = 'download';
+  db.percent = 0;
+  db.received = 0;
+  db.total = 0;
+  db.error = '';
+  dbRender();
+  await dbLayout();
+  try {
+    await invoke('doubao_install');
+  } catch (err) {
+    db.installing = false;
+    if (!db.open) return;
+    // 安装命令自己会发 error 进度事件；以后端错误文案为准，没有就用异常文案
+    if (db.stage !== 'error') {
+      db.stage = 'error';
+      db.retry = 'install';
+      db.error = String(err && err.message ? err.message : err);
+    }
+    dbRender();
+    await dbLayout();
+    return;
+  }
+  db.installing = false;
+  if (!db.open) return;
+  db.retry = 'login';
+  await dbStartLogin();
+}
+
+async function dbStartLogin() {
+  db.logging = true;
+  db.retry = 'login';
+  db.stage = 'qr-wait';
+  db.qr = '';
+  db.error = '';
+  dbRender();
+  await dbLayout();
+  try {
+    const r = await invoke('doubao_login');
+    db.gen = r && r.gen ? r.gen : 0;
+  } catch (err) {
+    db.logging = false;
+    if (!db.open) return;
+    db.stage = 'error';
+    db.retry = 'login';
+    db.error = String(err && err.message ? err.message : err);
+    dbRender();
+    await dbLayout();
+  }
+}
+
+function dbStopLogin() {
+  if (db.logging) {
+    db.logging = false;
+    db.gen = 0;
+    try { invoke('doubao_cancel_login').catch((err) => console.error('取消豆包登录失败', err)); } catch (err) { /* 忽略 */ }
+  }
+}
+
+function dbRender() {
+  const show = (id, on) => {
+    const el = doubaoEls[id];
+    if (el) el.classList.toggle('hidden', !on);
+  };
+  const stage = db.stage;
+  show('checking', stage === 'checking');
+  show('install', stage === 'install');
+  show('qr', stage === 'qr-wait' || stage === 'qr');
+  show('success', stage === 'success');
+  show('account', stage === 'account');
+  show('error', stage === 'error');
+
+  if (stage === 'install') {
+    const p = Math.max(0, Math.min(100, db.percent || 0));
+    let text = T('doubao.downloading', { pct: p });
+    if (db.phase === 'verify') text = T('doubao.verifying');
+    else if (db.phase === 'extract') text = T('doubao.extracting', { pct: p });
+    else if (db.phase === 'done') text = T('doubao.installDone');
+    doubaoEls.installText.textContent = text;
+    doubaoEls.installFill.style.width = p + '%';
+    if (db.phase === 'download' && (db.received > 0 || db.total > 0)) {
+      const mb = (db.received / 1024 / 1024).toFixed(1);
+      doubaoEls.installSub.textContent = db.total > 0
+        ? T('doubao.size', { mb, total: (db.total / 1024 / 1024).toFixed(1) })
+        : T('doubao.sizeUnknown', { mb });
+    } else {
+      doubaoEls.installSub.textContent = '';
+    }
+  }
+
+  if (stage === 'qr-wait' || stage === 'qr') {
+    const hasQr = stage === 'qr' && !!db.qr;
+    show('qrBox', hasQr);
+    if (hasQr) doubaoEls.qrImg.src = db.qr;
+    doubaoEls.qrText.textContent = hasQr ? T('doubao.scanHint') : T('doubao.qrWaiting');
+  }
+
+  if (stage === 'account') {
+    doubaoEls.logout.disabled = !!db.logoutBusy;
+    doubaoEls.logout.textContent = db.logoutBusy ? T('doubao.loggingOut') : T('doubao.logout');
+  }
+
+  if (stage === 'error') {
+    doubaoEls.errorText.textContent = db.error || T('tr.fail');
+  }
+}
+
+async function dbLayout() {
+  if (!db.open) return;
+  clearTimeout(doubaoBubble._hideTimer);
+  doubaoBubble.classList.remove('closing', 'hidden');
+  const h = Math.min(panelMaxH(DB_MAX_H), Math.max(140, doubaoBubble.offsetHeight));
+  await resizeNow(DB_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (db.open) bubbleShow(doubaoBubble);
+  });
+}
+
+function hideDoubaoPanel(force) {
+  if (!db.open) return;
+  if (!canHidePanel('doubao', force)) return;
+  db.open = false;
+  dbStopLogin();
+  bubbleHide(doubaoBubble, true);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+// 安装进度（后台事件）：phase = download | verify | extract | done | error
+function onDoubaoProgress(p) {
+  const e = p || {};
+  if (e.phase === 'error') {
+    db.installing = false;
+    db.stage = 'error';
+    db.retry = 'install';
+    db.error = e.message || T('tr.fail');
+    if (db.open) { dbRender(); dbLayout(); }
+    return;
+  }
+  db.phase = e.phase || db.phase;
+  db.percent = Number(e.percent) || 0;
+  db.received = Number(e.received) || 0;
+  db.total = Number(e.total) || 0;
+  // 气泡没开着时只更新状态，等重新打开再按当前进度展示
+  if (!db.open) { db.stage = 'install'; return; }
+  if (db.stage !== 'install') db.stage = 'install';
+  dbRender();
+  dbLayout();
+}
+
+// 扫码登录事件：state = qr | success | failed
+function onDoubaoLogin(p) {
+  const e = p || {};
+  if (!e.gen || e.gen !== db.gen) return;   // 过期会话事件
+  if (e.state === 'qr') {
+    db.stage = 'qr';
+    db.qr = e.image || '';
+    if (db.open) { dbRender(); dbLayout(); }
+    return;
+  }
+  if (e.state === 'success') {
+    db.logging = false;
+    db.gen = 0;
+    db.stage = 'success';
+    if (db.open) { dbRender(); dbLayout(); }
+    return;
+  }
+  if (e.state === 'failed') {
+    db.logging = false;
+    db.gen = 0;
+    db.stage = 'error';
+    db.retry = 'login';
+    db.error = e.message || T('tr.fail');
+    if (db.open) { dbRender(); dbLayout(); }
+  }
+}
+
+// ===== 豆包登录气泡：自动下载豆包 CLI → 后台扫码登录 → 气泡里展示二维码 / 成功提示 =====
+const doubaoBubble = document.getElementById('doubaoBubble');
+const DB_W = 400;        // 与其它气泡一致：窗口宽 400（气泡 360 + 右侧边距）
+const DB_MAX_H = 508;    // 主窗口 620 扣掉底部偏移
+const doubaoEls = {
+  checking: document.getElementById('doubaoChecking'),
+  install: document.getElementById('doubaoInstall'),
+  installText: document.getElementById('doubaoInstallText'),
+  installFill: document.getElementById('doubaoInstallFill'),
+  installSub: document.getElementById('doubaoInstallSub'),
+  qr: document.getElementById('doubaoQrStage'),
+  qrBox: document.getElementById('doubaoQrBox'),
+  qrImg: document.getElementById('doubaoQrImg'),
+  qrText: document.getElementById('doubaoQrText'),
+  refresh: document.getElementById('doubaoRefresh'),
+  success: document.getElementById('doubaoSuccess'),
+  account: document.getElementById('doubaoAccountStage'),
+  logout: document.getElementById('doubaoLogout'),
+  error: document.getElementById('doubaoError'),
+  errorText: document.getElementById('doubaoErrorText'),
+  retry: document.getElementById('doubaoRetry'),
+};
+
+document.getElementById('doubaoClose').addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideDoubaoPanel(true);
+});
+
+doubaoEls.refresh.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (db.stage !== 'qr' && db.stage !== 'qr-wait') return;
+  // 重启一次登录进程，拿新的二维码
+  dbStopLogin();
+  dbStartLogin();
+});
+
+doubaoEls.logout.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (db.logoutBusy) return;
+  db.logoutBusy = true;
+  db.error = '';
+  dbRender();
+  try {
+    await invoke('doubao_logout');
+  } catch (err) {
+    db.logoutBusy = false;
+    if (!db.open) return;
+    db.stage = 'error';
+    db.retry = 'status';
+    db.error = String(err && err.message ? err.message : err);
+    dbRender();
+    await dbLayout();
+    return;
+  }
+  db.logoutBusy = false;
+  if (!db.open) return;
+  // 退出后直接进扫码流程，方便立即登录另一个账号
+  await dbStartLogin();
+});
+
+doubaoEls.retry.addEventListener('click', async (e) => {
+  e.stopPropagation();
+  if (db.installing || db.logging) return;
+  const what = db.retry;
+  db.error = '';
+  if (what === 'install') {
+    await dbStartInstall();
+  } else if (what === 'login') {
+    await dbStartLogin();
+  } else {
+    db.stage = 'checking';
+    dbRender();
+    await dbLayout();
+    try {
+      await dbResumeFromStatus();
+    } catch (err) {
+      db.stage = 'error';
+      db.retry = 'status';
+      db.error = String(err && err.message ? err.message : err);
+      dbRender();
+      await dbLayout();
+    }
+  }
+});
+
+try {
+  window.__TAURI__.event.listen('doubao-open', () => { openDoubaoPanel(); });
+  window.__TAURI__.event.listen('doubao-progress', (e) => onDoubaoProgress(e.payload));
+  window.__TAURI__.event.listen('doubao-login', (e) => onDoubaoLogin(e.payload));
+} catch (err) {
+  console.error('豆包事件监听注册失败', err);
 }
 
 function hideTodoPanel(force) {
@@ -8171,3 +8550,759 @@ try {
   console.error('待办事件监听注册失败', err);
 }
 
+
+// ===== 聊天气泡：DPT 助手（豆包 CLI）→ 上方聊天记录，下方输入框 / 附件 =====
+const chatBubble = document.getElementById('chatBubble');
+const CHAT_W = 400;        // 与其它气泡一致：窗口宽 400（气泡 360 + 右侧边距）
+const CHAT_MAX_H = 508;    // 主窗口 620 扣掉底部偏移
+const CHAT_ATTACH_MAX = 6;
+const chatEls = {
+  list: document.getElementById('chatList'),
+  attachRow: document.getElementById('chatAttachRow'),
+  attachBtn: document.getElementById('chatAttachBtn'),
+  input: document.getElementById('chatInput'),
+  send: document.getElementById('chatSend'),
+  clear: document.getElementById('chatClear'),
+  hint: document.getElementById('chatHint'),
+};
+
+function chatErrText(err) {
+  return String(err && err.message ? err.message : err);
+}
+
+function chatAutoGrow() {
+  const el = chatEls.input;
+  if (!el) return;
+  el.style.height = 'auto';
+  el.style.height = Math.min(80, Math.max(24, el.scrollHeight)) + 'px';
+}
+
+function chatScrollBottom() {
+  if (!chatEls.list) return;
+  chatEls.list.scrollTop = chatEls.list.scrollHeight;
+}
+
+// ===== 聊天消息 Markdown 渲染（纯 DOM 构造，不解析原始 HTML，避免 XSS） =====
+function chatMdSafeUrl(raw) {
+  const u = String(raw || '').trim();
+  return /^https?:\/\//i.test(u) ? u : '';
+}
+
+function chatMdInline(parent, text) {
+  const s = String(text == null ? '' : text);
+  let i = 0;
+  let buf = '';
+  const flush = () => {
+    if (buf) {
+      parent.appendChild(document.createTextNode(buf));
+      buf = '';
+    }
+  };
+  while (i < s.length) {
+    const ch = s[i];
+    // 反斜杠转义：\* \_ \` 等按字面显示
+    if (ch === '\\' && i + 1 < s.length && /[\\`*_{}[\]()#+\-.!~>|]/.test(s[i + 1])) {
+      buf += s[i + 1];
+      i += 2;
+      continue;
+    }
+    // 行内代码 `code`
+    if (ch === '`') {
+      let n = 1;
+      while (s[i + n] === '`') n++;
+      const fence = '`'.repeat(n);
+      const end = s.indexOf(fence, i + n);
+      if (end !== -1) {
+        flush();
+        const code = document.createElement('code');
+        code.textContent = s.slice(i + n, end).replace(/^ | $/g, '');
+        parent.appendChild(code);
+        i = end + n;
+        continue;
+      }
+    }
+    // 链接 [文字](url) / 图片 ![说明](url)：图片只显示文字链接，不加载外链
+    if (ch === '[' || (ch === '!' && s[i + 1] === '[')) {
+      const isImg = ch === '!';
+      const labelStart = i + (isImg ? 2 : 1);
+      const close = s.indexOf(']', labelStart);
+      if (close !== -1 && s[close + 1] === '(') {
+        let depth = 1;
+        let j = close + 2;
+        while (j < s.length && depth > 0) {
+          if (s[j] === '\\') { j += 2; continue; }
+          if (s[j] === '(') depth++;
+          else if (s[j] === ')') depth--;
+          j++;
+        }
+        if (depth === 0) {
+          const label = s.slice(labelStart, close);
+          const destRaw = s.slice(close + 2, j - 1).trim();
+          const dest = destRaw.split(/\s+/)[0].replace(/^<|>$/g, '');
+          const url = chatMdSafeUrl(dest);
+          flush();
+          if (url) {
+            const a = document.createElement('a');
+            a.className = 'chat-md-a';
+            a.href = url;
+            a.target = '_blank';
+            a.rel = 'noopener noreferrer';
+            a.title = url;
+            if (isImg) a.textContent = label || url;
+            else chatMdInline(a, label || url);
+            parent.appendChild(a);
+          } else {
+            chatMdInline(parent, label || dest);
+          }
+          i = j;
+          continue;
+        }
+      }
+    }
+    // 粗体 + 斜体 ***文字***
+    const triple = s.slice(i, i + 3);
+    if (triple === '***' || triple === '___') {
+      const end = s.indexOf(triple, i + 3);
+      if (end > i + 3) {
+        flush();
+        const em = document.createElement('em');
+        const strong = document.createElement('strong');
+        chatMdInline(strong, s.slice(i + 3, end));
+        em.appendChild(strong);
+        parent.appendChild(em);
+        i = end + 3;
+        continue;
+      }
+    }
+    // 粗体 **文字** / __文字__
+    const double = s.slice(i, i + 2);
+    if (double === '**' || (double === '__' && !/[A-Za-z0-9]/.test(s[i - 1] || '') && !/[A-Za-z0-9]/.test(s[i + 2] || ''))) {
+      const end = s.indexOf(double, i + 2);
+      if (end > i + 2) {
+        flush();
+        const strong = document.createElement('strong');
+        chatMdInline(strong, s.slice(i + 2, end));
+        parent.appendChild(strong);
+        i = end + 2;
+        continue;
+      }
+    }
+    // 删除线 ~~文字~~
+    if (double === '~~') {
+      const end = s.indexOf('~~', i + 2);
+      if (end > i + 2) {
+        flush();
+        const del = document.createElement('del');
+        chatMdInline(del, s.slice(i + 2, end));
+        parent.appendChild(del);
+        i = end + 2;
+        continue;
+      }
+    }
+    // 斜体 *文字* / _文字_（避免把变量名里的下划线和单独乘号当斜体）
+    if (ch === '*' || ch === '_') {
+      const prevWord = /[A-Za-z0-9]/.test(s[i - 1] || '');
+      const nextWord = /[A-Za-z0-9]/.test(s[i + 1] || '');
+      const canOpen = ch === '*' ? true : (!prevWord && !nextWord);
+      if (canOpen && s[i + 1] && s[i + 1] !== ch && !/\s/.test(s[i + 1])) {
+        let end = -1;
+        for (let j = i + 1; j < s.length; j++) {
+          if (s[j] === '\\') { j++; continue; }
+          if (s[j] === ch && !/\s/.test(s[j - 1] || '')) {
+            if (s[j + 1] === ch) { j++; continue; }
+            if (ch === '_' && /[A-Za-z0-9]/.test(s[j + 1] || '')) continue;
+            end = j;
+            break;
+          }
+        }
+        if (end > i + 1) {
+          flush();
+          const em = document.createElement('em');
+          chatMdInline(em, s.slice(i + 1, end));
+          parent.appendChild(em);
+          i = end + 1;
+          continue;
+        }
+      }
+    }
+    buf += ch;
+    i++;
+  }
+  flush();
+}
+
+function chatMdTableCells(line) {
+  let s = String(line || '').trim();
+  if (s.startsWith('|')) s = s.slice(1);
+  if (s.endsWith('|')) s = s.slice(0, -1);
+  return s.replace(/\\\|/g, '\u0000').split('|').map((x) => x.trim().replace(/\u0000/g, '|'));
+}
+
+function chatMdIsTableSep(line) {
+  const cells = chatMdTableCells(line);
+  return cells.length >= 2 && cells.every((c) => /^:?-{2,}:?$/.test(c.trim()));
+}
+
+function chatMdBlocks(container, lines) {
+  const ulRe = /^(\s*)[-*+]\s+(.*)$/;
+  const olRe = /^(\s*)(\d+)[.)]\s+(.*)$/;
+  const headingRe = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*\s*$/;
+  const hrRe = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
+  const quoteRe = /^\s{0,3}>\s?(.*)$/;
+  const fenceOpenRe = /^\s*(```|~~~)/;
+  const fenceCloseRe = /^\s*(```|~~~)\s*$/;
+
+  const isBlockStart = (idx) => {
+    const l = lines[idx];
+    if (l == null || !l.trim()) return true;
+    if (fenceOpenRe.test(l) || headingRe.test(l) || hrRe.test(l) || quoteRe.test(l)) return true;
+    if (ulRe.test(l) || olRe.test(l)) return true;
+    if (l.includes('|') && idx + 1 < lines.length && chatMdIsTableSep(lines[idx + 1])) return true;
+    return false;
+  };
+
+  const parseParagraph = (start) => {
+    const p = document.createElement('div');
+    p.className = 'chat-md-p';
+    let j = start;
+    while (j < lines.length) {
+      if (!lines[j].trim()) break;
+      if (j > start && isBlockStart(j)) break;
+      if (j > start) p.appendChild(document.createElement('br'));
+      chatMdInline(p, lines[j].trim());
+      j++;
+    }
+    container.appendChild(p);
+    return j;
+  };
+
+  const parseFence = (start) => {
+    const pre = document.createElement('pre');
+    pre.className = 'chat-md-pre';
+    const code = document.createElement('code');
+    const buf = [];
+    let j = start + 1;
+    while (j < lines.length) {
+      if (fenceCloseRe.test(lines[j])) {
+        j++;
+        break;
+      }
+      buf.push(lines[j]);
+      j++;
+    }
+    code.textContent = buf.join('\n');
+    pre.appendChild(code);
+    container.appendChild(pre);
+    return j;
+  };
+
+  const parseHeading = (start) => {
+    const m = headingRe.exec(lines[start]);
+    const level = Math.min(6, m[1].length);
+    const h = document.createElement('div');
+    h.className = 'chat-md-h chat-md-h' + level;
+    chatMdInline(h, m[2]);
+    container.appendChild(h);
+    return start + 1;
+  };
+
+  const parseQuote = (start) => {
+    const inner = [];
+    let j = start;
+    while (j < lines.length) {
+      const m = quoteRe.exec(lines[j]);
+      if (!m) break;
+      inner.push(m[1]);
+      j++;
+    }
+    const bq = document.createElement('blockquote');
+    bq.className = 'chat-md-quote';
+    chatMdBlocks(bq, inner);
+    container.appendChild(bq);
+    return j;
+  };
+
+  const parseTable = (start) => {
+    const header = chatMdTableCells(lines[start]);
+    const wrap = document.createElement('div');
+    wrap.className = 'chat-md-table-wrap';
+    const table = document.createElement('table');
+    table.className = 'chat-md-table';
+    const thead = document.createElement('thead');
+    const trh = document.createElement('tr');
+    header.forEach((cell) => {
+      const th = document.createElement('th');
+      chatMdInline(th, cell);
+      trh.appendChild(th);
+    });
+    thead.appendChild(trh);
+    table.appendChild(thead);
+    let j = start + 2;
+    if (j < lines.length) {
+      const tbody = document.createElement('tbody');
+      while (j < lines.length && lines[j].trim() && lines[j].includes('|')) {
+        const cells = chatMdTableCells(lines[j]);
+        if (!cells.length) break;
+        const tr = document.createElement('tr');
+        for (let c = 0; c < header.length; c++) {
+          const td = document.createElement('td');
+          chatMdInline(td, cells[c] || '');
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+        j++;
+      }
+      if (tbody.childNodes.length) table.appendChild(tbody);
+    }
+    wrap.appendChild(table);
+    container.appendChild(wrap);
+    return j;
+  };
+
+  const parseList = (start) => {
+    const first = ulRe.exec(lines[start]) || olRe.exec(lines[start]);
+    const baseIndent = first[1].length;
+    const ordered = !ulRe.test(lines[start]);
+    const list = document.createElement(ordered ? 'ol' : 'ul');
+    let j = start;
+    let currentLi = null;
+    while (j < lines.length) {
+      const line = lines[j];
+      if (!line.trim()) {
+        const next = lines[j + 1];
+        const nm = next ? (ulRe.exec(next) || olRe.exec(next)) : null;
+        if (nm && nm[1].length >= baseIndent && (nm[1].length > baseIndent || ordered === !ulRe.test(next))) {
+          j++;
+          continue;
+        }
+        break;
+      }
+      const um = ulRe.exec(line);
+      const om = olRe.exec(line);
+      const m = um || om;
+      const indent = m ? m[1].length : -1;
+      if (m && indent < baseIndent) break;
+      if (m && indent === baseIndent) {
+        if ((ordered && um) || (!ordered && om)) break;
+        currentLi = document.createElement('li');
+        chatMdInline(currentLi, ordered ? om[3] : um[2]);
+        list.appendChild(currentLi);
+        j++;
+        continue;
+      }
+      if (m && indent > baseIndent) {
+        if (!currentLi) {
+          currentLi = document.createElement('li');
+          list.appendChild(currentLi);
+        }
+        const sub = parseList(j);
+        currentLi.appendChild(sub.el);
+        j = sub.next;
+        continue;
+      }
+      if (currentLi && (/^\s+/.test(line) || !isBlockStart(j))) {
+        currentLi.appendChild(document.createElement('br'));
+        chatMdInline(currentLi, line.trim());
+        j++;
+        continue;
+      }
+      break;
+    }
+    return { el: list, next: j };
+  };
+
+  let i = 0;
+  while (i < lines.length) {
+    const line = lines[i];
+    if (!line.trim()) {
+      i++;
+      continue;
+    }
+    if (fenceOpenRe.test(line)) {
+      i = parseFence(i);
+      continue;
+    }
+    if (headingRe.test(line)) {
+      i = parseHeading(i);
+      continue;
+    }
+    if (hrRe.test(line)) {
+      const hr = document.createElement('hr');
+      hr.className = 'chat-md-hr';
+      container.appendChild(hr);
+      i++;
+      continue;
+    }
+    if (quoteRe.test(line)) {
+      i = parseQuote(i);
+      continue;
+    }
+    if (ulRe.test(line) || olRe.test(line)) {
+      const r = parseList(i);
+      container.appendChild(r.el);
+      i = r.next;
+      continue;
+    }
+    if (line.includes('|') && i + 1 < lines.length && chatMdIsTableSep(lines[i + 1])) {
+      i = parseTable(i);
+      continue;
+    }
+    i = parseParagraph(i);
+  }
+}
+
+function chatRenderMarkdown(el, src) {
+  const lines = String(src == null ? '' : src).replace(/\r\n?/g, '\n').split('\n');
+  chatMdBlocks(el, lines);
+}
+
+function chatRowEl(msg, extraClass) {
+  const row = document.createElement('div');
+  const role = msg.role === 'user' ? 'user' : 'assistant';
+  row.className = 'chat-row ' + role + (extraClass ? ' ' + extraClass : '');
+  if (msg.content) {
+    const b = document.createElement('div');
+    b.className = 'chat-msg';
+    if (role === 'assistant' && !(extraClass && /\berror\b/.test(extraClass))) {
+      b.classList.add('md');
+      chatRenderMarkdown(b, msg.content);
+    } else {
+      b.textContent = msg.content;
+    }
+    row.appendChild(b);
+  }
+  const atts = Array.isArray(msg.attachments) ? msg.attachments : [];
+  if (atts.length) {
+    const wrap = document.createElement('div');
+    wrap.className = 'chat-msg-atts';
+    atts.forEach((a) => {
+      const chip = document.createElement('span');
+      chip.className = 'chat-msg-att';
+      const name = String((a && a.name) || '');
+      chip.textContent = name;
+      chip.title = name;
+      wrap.appendChild(chip);
+    });
+    row.appendChild(wrap);
+  }
+  return row;
+}
+
+function chatRender() {
+  chatEls.list.innerHTML = '';
+  if (chat.loading && !chat.messages.length) {
+    const d = document.createElement('div');
+    d.className = 'chat-empty';
+    d.textContent = T('chat.loading');
+    chatEls.list.appendChild(d);
+  } else {
+    if (!chat.messages.length && !chat.sending) {
+      const d = document.createElement('div');
+      d.className = 'chat-empty';
+      d.textContent = T('chat.empty');
+      chatEls.list.appendChild(d);
+    }
+    chat.messages.forEach((m) => chatEls.list.appendChild(chatRowEl(m)));
+    if (chat.sending) {
+      if (chat.pending) chatEls.list.appendChild(chatRowEl(chat.pending));
+      const typing = document.createElement('div');
+      typing.className = 'chat-typing';
+      typing.textContent = 'DPT · ' + T('chat.sending');
+      chatEls.list.appendChild(typing);
+    }
+  }
+
+  // 待发送附件
+  chatEls.attachRow.innerHTML = '';
+  chatEls.attachRow.classList.toggle('hidden', !chat.attachments.length);
+  chat.attachments.forEach((a, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'chat-attach-chip';
+    const nm = document.createElement('span');
+    nm.textContent = a.name || a.path || '';
+    nm.title = a.path || a.name || '';
+    const x = document.createElement('button');
+    x.type = 'button';
+    x.className = 'chat-attach-x';
+    x.textContent = '×';
+    x.title = T('chat.attachRemove');
+    x.disabled = chat.sending;
+    x.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (chat.sending) return;
+      chat.attachments.splice(idx, 1);
+      chat.err = '';
+      chat.errKind = '';
+      chatRender();
+      chatLayout();
+    });
+    chip.appendChild(nm);
+    chip.appendChild(x);
+    chatEls.attachRow.appendChild(chip);
+  });
+
+  chatEls.input.disabled = chat.sending;
+  chatEls.attachBtn.disabled = chat.sending;
+  chatEls.send.disabled = chat.sending
+    || !((chatEls.input.value || '').trim() || chat.attachments.length);
+  chatEls.send.textContent = T('chat.send');
+  chatEls.clear.disabled = chat.sending || !chat.messages.length;
+  chatEls.clear.textContent = chat.clearArm ? T('chat.clearConfirmBtn') : T('chat.clear');
+  chatEls.hint.textContent = chat.err || '';
+  chatEls.hint.classList.toggle('err', chat.errKind === 'err');
+}
+
+async function chatLayout() {
+  if (!chat.open) return;
+  clearTimeout(chatBubble._hideTimer);
+  chatBubble.classList.remove('closing', 'hidden');
+  const maxH = panelMaxH(CHAT_MAX_H);
+  // 头部与输入卡（含附件行、错误提示）先量出固定高度，聊天记录区吃掉剩余空间：
+  // 这样错误信息换行、附件标签增多时只压缩记录区，气泡不会顶出窗口把标题栏裁掉。
+  chatEls.list.style.height = '0px';
+  chatEls.list.style.maxHeight = 'none';
+  const fixedH = chatBubble.offsetHeight;
+  const listH = Math.max(72, Math.min(280, maxH - fixedH));
+  chatEls.list.style.height = listH + 'px';
+  chatEls.list.style.maxHeight = listH + 'px';
+  const h = Math.min(maxH, Math.max(180, chatBubble.offsetHeight));
+  chat.lastH = h;
+  await resizeNow(CHAT_W, Math.round(h + ballArea()));
+  requestAnimationFrame(() => {
+    if (chat.open) bubbleShow(chatBubble);
+  });
+}
+
+async function openChatPanel() {
+  if (expanded) collapse();
+  const seq = ++toolOpenSeq;
+  await hideOtherToolBubbles('chat');
+  if (seq !== toolOpenSeq) return;
+  if (!msgBubble.classList.contains('hidden')) bubbleHide(msgBubble);
+
+  chat.open = true;
+  const req = ++chat.reqSeq;
+  chat.err = '';
+  chat.errKind = '';
+  chat.clearArm = false;
+  chat.loading = true;
+  chatRender();
+  await chatLayout();
+  try {
+    const list = await invoke('chat_list');
+    if (!chat.open || req !== chat.reqSeq) return;
+    chat.messages = Array.isArray(list) ? list : [];
+  } catch (err) {
+    if (!chat.open || req !== chat.reqSeq) return;
+    chat.err = T('chat.loadFail', { err: chatErrText(err) });
+    chat.errKind = 'err';
+  }
+  chat.loading = false;
+  if (!chat.open) return;
+  chatAutoGrow();
+  chatRender();
+  await chatLayout();
+  chatScrollBottom();
+  if (!chat.sending) {
+    setTimeout(() => {
+      try { if (chat.open) chatEls.input.focus(); } catch (err) { /* 忽略 */ }
+    }, 60);
+  }
+}
+
+function hideChatPanel(force) {
+  if (!chat.open) return;
+  if (!canHidePanel('chat', force)) return;
+  chat.open = false;
+  chat.clearArm = false;
+  bubbleHide(chatBubble, true);
+  resizeLater(COLLAPSED_SIZE[0], COLLAPSED_SIZE[1]);
+}
+
+async function chatPickAttachments() {
+  if (chat.sending) return;
+  let list = [];
+  chatPickerOpen = true;
+  try {
+    list = await invoke('chat_pick_attachments');
+  } catch (err) {
+    chat.err = T('chat.sendFail', { err: chatErrText(err) });
+    chat.errKind = 'err';
+    if (chat.open) { chatRender(); chatLayout(); }
+    return;
+  } finally {
+    // 文件选择框是独立窗口，关掉的那一下不算「点到球外面」，留一段静默期
+    chatPickerOpen = false;
+    chatSuppressUntil = Date.now() + 1500;
+  }
+  if (!Array.isArray(list) || !list.length) return;
+  for (const it of list) {
+    if (!it || !it.path) continue;
+    if (chat.attachments.length >= CHAT_ATTACH_MAX) {
+      chat.err = T('chat.attachTooMany');
+      chat.errKind = 'err';
+      break;
+    }
+    if (!chat.attachments.some((a) => a.path === it.path)) chat.attachments.push(it);
+  }
+  if (chat.attachments.length && chat.err === T('chat.attachTooMany')) {
+    chat.err = '';
+    chat.errKind = '';
+  }
+  if (chat.open) {
+    chatRender();
+    await chatLayout();
+  }
+}
+
+async function chatSend() {
+  if (chat.sending) return;
+  const text = (chatEls.input.value || '').trim();
+  const atts = chat.attachments.slice();
+  if (!text && !atts.length) {
+    chatEls.input.focus();
+    return;
+  }
+  chat.sending = true;
+  chat.err = '';
+  chat.errKind = '';
+  chat.clearArm = false;
+  chat.pending = {
+    id: 0,
+    role: 'user',
+    content: text,
+    attachments: atts.map((a) => ({ name: a.name || '', size: Number(a.size) || 0 })),
+    createdAt: Math.floor(Date.now() / 1000),
+  };
+  chatEls.input.value = '';
+  chat.attachments = [];
+  chatAutoGrow();
+  chatRender();
+  await chatLayout();
+  chatScrollBottom();
+  try {
+    const r = await invoke('chat_send', { text, attachments: atts.map((a) => a.path) });
+    if (!r || r.ok !== true) throw new Error((r && r.message) || T('tr.fail'));
+    if (r.saved === false) {
+      // 回复已生成但落库失败：仍然展示回复，并提示记录未保存
+      const extra = [r.user || chat.pending, r.reply].filter(Boolean);
+      chat.messages = chat.messages.concat(extra);
+      chat.err = T('chat.saveWarn', { err: r.saveError || '' });
+      chat.errKind = 'err';
+    } else {
+      chat.err = '';
+      chat.errKind = '';
+      try {
+        const list = await invoke('chat_list');
+        chat.messages = Array.isArray(list) ? list : chat.messages.concat([r.user, r.reply].filter(Boolean));
+      } catch (err2) {
+        chat.messages = chat.messages.concat([r.user || chat.pending, r.reply].filter(Boolean));
+      }
+    }
+  } catch (err) {
+    // 发送失败（含未登录豆包、超时）：不落库，恢复输入与附件方便重试
+    chat.attachments = atts;
+    if (!(chatEls.input.value || '').trim()) {
+      chatEls.input.value = text;
+      chat.draft = text;
+    }
+    chat.err = T('chat.sendFail', { err: chatErrText(err) });
+    chat.errKind = 'err';
+  } finally {
+    chat.pending = null;
+    chat.sending = false;
+    if (chat.open) {
+      chatAutoGrow();
+      chatRender();
+      await chatLayout();
+      chatScrollBottom();
+      try { chatEls.input.focus(); } catch (err) { /* 忽略 */ }
+    }
+  }
+}
+
+async function chatClear() {
+  if (chat.sending || !chat.messages.length) return;
+  if (!chat.clearArm) {
+    chat.clearArm = true;
+    chat.err = T('chat.clearConfirm');
+    chat.errKind = '';
+    chatRender();
+    clearTimeout(chat._clearTimer);
+    chat._clearTimer = setTimeout(() => {
+      if (!chat.clearArm) return;
+      chat.clearArm = false;
+      if (chat.open) {
+        chat.err = '';
+        chatRender();
+      }
+    }, 4000);
+    return;
+  }
+  clearTimeout(chat._clearTimer);
+  chat.clearArm = false;
+  try {
+    await invoke('chat_clear');
+    chat.messages = [];
+    chat.err = T('chat.cleared');
+    chat.errKind = '';
+  } catch (err) {
+    chat.err = T('chat.clearFail', { err: chatErrText(err) });
+    chat.errKind = 'err';
+  }
+  if (chat.open) {
+    chatRender();
+    await chatLayout();
+  }
+}
+
+document.getElementById('chatClose').addEventListener('click', (e) => {
+  e.stopPropagation();
+  hideChatPanel(true);
+});
+
+chatEls.send.addEventListener('click', (e) => {
+  e.stopPropagation();
+  chatSend();
+});
+
+chatEls.attachBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  chatPickAttachments();
+});
+
+chatEls.input.addEventListener('input', () => {
+  if (chat.errKind === 'err' && chat.err) {
+    chat.err = '';
+    chat.errKind = '';
+    chatEls.hint.textContent = '';
+    chatEls.hint.classList.remove('err');
+    // 错误提示清掉后把空间还给聊天记录区
+    chatLayout();
+  }
+  chatAutoGrow();
+  chatEls.send.disabled = chat.sending
+    || !((chatEls.input.value || '').trim() || chat.attachments.length);
+});
+
+chatEls.input.addEventListener('keydown', (e) => {
+  e.stopPropagation();
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+    e.preventDefault();
+    chatSend();
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    hideChatPanel(true);
+  }
+});
+
+chatEls.clear.addEventListener('click', (e) => {
+  e.stopPropagation();
+  chatClear();
+});
+
+try {
+  window.__TAURI__.event.listen('chat-open', () => { openChatPanel(); });
+} catch (err) {
+  console.error('聊天事件监听注册失败', err);
+}

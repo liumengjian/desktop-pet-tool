@@ -767,6 +767,79 @@
     </div>
   </div>
 
+  <!-- 豆包登录气泡：自动下载豆包组件（进度） → 二维码扫码登录 → 登录成功；已登录时展示账号并可退出登录 -->
+  <div id="doubaoBubble" class="bubble doubao-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <span class="bubble-title" data-i18n="doubao.title">豆包登录</span>
+      </div>
+      <div class="bubble-head-actions">
+        <button id="doubaoPin" class="bubble-pin" data-pin="doubao" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="doubaoClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
+    </div>
+    <div id="doubaoBody" class="doubao-body">
+      <div id="doubaoChecking" class="doubao-stage hidden">
+        <div class="doubao-text" data-i18n="doubao.checking">正在检查豆包组件…</div>
+      </div>
+      <div id="doubaoInstall" class="doubao-stage hidden">
+        <div class="doubao-text" id="doubaoInstallText"></div>
+        <div class="progress-bar doubao-bar"><div id="doubaoInstallFill" class="progress-fill"></div></div>
+        <div class="doubao-sub" id="doubaoInstallSub"></div>
+      </div>
+      <div id="doubaoQrStage" class="doubao-stage hidden">
+        <div id="doubaoQrBox" class="doubao-qr-box hidden"><img id="doubaoQrImg" alt="" draggable="false"></div>
+        <div class="doubao-text" id="doubaoQrText"></div>
+        <div class="doubao-actions">
+          <button id="doubaoRefresh" class="link-btn" data-i18n="doubao.refresh">刷新二维码</button>
+        </div>
+      </div>
+      <div id="doubaoSuccess" class="doubao-stage hidden">
+        <div class="doubao-success">✓</div>
+        <div class="doubao-text" data-i18n="doubao.success">登录成功</div>
+      </div>
+      <div id="doubaoAccountStage" class="doubao-stage hidden">
+        <div class="doubao-account-name" data-i18n="doubao.loggedIn">豆包已登录</div>
+        <div class="doubao-sub" data-i18n="doubao.accountHint">当前已登录豆包，可使用翻译和聊天</div>
+        <div class="doubao-actions">
+          <button id="doubaoLogout" class="secondary-btn" data-i18n="doubao.logout">退出登录</button>
+        </div>
+      </div>
+      <div id="doubaoError" class="doubao-stage hidden">
+        <div class="doubao-error-text" id="doubaoErrorText"></div>
+        <div class="doubao-actions">
+          <button id="doubaoRetry" class="primary-btn" data-i18n="doubao.retry">重试</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- 聊天气泡：DPT 助手（豆包 CLI）→ 上方聊天记录，下方输入框 / 附件，记录存后端数据库 -->
+  <div id="chatBubble" class="bubble chat-bubble hidden">
+    <div class="bubble-header">
+      <div class="docs-head-left">
+        <span class="bubble-title" data-i18n="chat.title">聊天</span>
+      </div>
+      <div class="bubble-head-actions">
+        <button id="chatClear" class="link-btn chat-clear" data-i18n="chat.clear">清空</button>
+        <button id="chatPin" class="bubble-pin" data-pin="chat" data-i18n-title="common.pin" title="固定" aria-pressed="false" aria-label="固定"><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M5.2 1.6h5.6l-.9 4.1 2.4 2.2v1.3H8.8v5.2L8 15.6l-.8-1.2V9.2H3.7V7.9l2.4-2.2z"/></svg></button>
+        <button id="chatClose" class="bubble-close" data-i18n-title="common.hide" title="收起">×</button>
+      </div>
+    </div>
+    <div class="chat-body">
+      <div id="chatList" class="chat-list"></div>
+      <div class="chat-composer">
+        <textarea id="chatInput" class="chat-input" rows="1" data-i18n-placeholder="chat.placeholder" placeholder="输入消息，Enter 发送，Shift+Enter 换行"></textarea>
+        <div id="chatAttachRow" class="chat-attach-row hidden"></div>
+        <div class="chat-composer-bar">
+          <button id="chatAttachBtn" class="chat-attach-btn" data-i18n="chat.attach">附件</button>
+          <button id="chatSend" class="chat-send" data-i18n="chat.send">发送</button>
+        </div>
+        <div id="chatHint" class="chat-hint"></div>
+      </div>
+    </div>
+  </div>
+
   <!-- 今日待办气泡：月历选日 → 当日清单（增删改 / 勾选）；今天之前只读，可开桌面悬浮 -->
   <div id="todoBubble" class="bubble todo-bubble hidden">
     <div class="bubble-header">
@@ -784,21 +857,25 @@
       </div>
     </div>
     <div id="todoBody">
-      <div class="todo-cal-head">
-        <button id="todoPrev" class="todo-nav" data-i18n-title="todo.prev" title="上个月">‹</button>
-        <button id="todoMonth" class="todo-month" data-i18n-title="todo.today" title="回到今天"></button>
-        <button id="todoNext" class="todo-nav" data-i18n-title="todo.next" title="下个月">›</button>
+      <div class="todo-cal">
+        <div class="todo-cal-head">
+          <button id="todoMonth" class="todo-month" data-i18n-title="todo.today" title="回到今天"></button>
+          <div class="todo-cal-nav">
+            <button id="todoPrev" class="todo-nav" data-i18n-title="todo.prev" title="上个月">‹</button>
+            <button id="todoNext" class="todo-nav" data-i18n-title="todo.next" title="下个月">›</button>
+          </div>
+        </div>
+        <div class="todo-week">
+          <span data-i18n="todo.wd1">一</span>
+          <span data-i18n="todo.wd2">二</span>
+          <span data-i18n="todo.wd3">三</span>
+          <span data-i18n="todo.wd4">四</span>
+          <span data-i18n="todo.wd5">五</span>
+          <span data-i18n="todo.wd6">六</span>
+          <span data-i18n="todo.wd7">日</span>
+        </div>
+        <div id="todoGrid" class="todo-grid"></div>
       </div>
-      <div class="todo-week">
-        <span data-i18n="todo.wd1">一</span>
-        <span data-i18n="todo.wd2">二</span>
-        <span data-i18n="todo.wd3">三</span>
-        <span data-i18n="todo.wd4">四</span>
-        <span data-i18n="todo.wd5">五</span>
-        <span data-i18n="todo.wd6">六</span>
-        <span data-i18n="todo.wd7">日</span>
-      </div>
-      <div id="todoGrid" class="todo-grid"></div>
 
       <div class="todo-day-head">
         <span id="todoDayLabel" class="todo-day-label"></span>

@@ -11,6 +11,27 @@ fn tr(zh: &str, en: &str) -> String {
     crate::i18n::t(zh, en)
 }
 
+/// 目标语种代码 → 豆包提示词里的中文语种名（与前端 TR_LANGS 对应）
+fn target_lang_name(code: &str) -> &'static str {
+    match code {
+        "zh" => "简体中文",
+        "cht" => "繁体中文",
+        "en" => "英语",
+        "vie" => "越南语",
+        "th" => "泰语",
+        "ru" => "俄语",
+        "jp" => "日语",
+        "pt" => "葡萄牙语",
+        "spa" => "西班牙语",
+        "id" => "印尼语",
+        "de" => "德语",
+        "it" => "意大利语",
+        "fra" => "法语",
+        "kor" => "韩语",
+        _ => "简体中文",
+    }
+}
+
 fn license_code(app: &AppHandle) -> Result<String, String> {
     let st = app.state::<crate::license::LicenseState>();
     match crate::license::current(&st) {
@@ -47,25 +68,48 @@ fn client(secs: u64) -> Result<reqwest::Client, String> {
         .map_err(|e| e.to_string())
 }
 
-/// 文本翻译：源语言交给服务端按 auto 自动识别
+/// 文本翻译：改用豆包 CLI（`doubao -p - --json`），未登录豆包时提示先登录。
+/// 原百度云翻译（经 dpt-server `/translate/text` 转发）已停用，保留在下面作对照：
 #[tauri::command]
 pub async fn tr_text(app: AppHandle, text: String, to: String) -> Result<Value, String> {
     crate::license::gate()?;
     if text.trim().is_empty() {
         return Err(tr("请先输入要翻译的文字", "Type something to translate"));
     }
-    let code = license_code(&app)?;
-    let base = crate::license::api_base(&app);
-    let url = format!("{}/translate/text", base.trim_end_matches('/'));
-    let resp = client(120)?
-        .post(&url)
-        .json(&json!({ "code": code, "text": text, "from": "auto", "to": to }))
-        .send()
-        .await
-        .map_err(|e| http_error(&base, &url, &e))?;
-    let status = resp.status();
-    let body = resp.text().await.map_err(|e| e.to_string())?;
-    serde_json::from_str(&body).map_err(|_| format!("{}（HTTP {}）", tr("服务器返回异常", "Bad server response"), status))
+    // 调用豆包前先确认已登录，未登录明确提示先去登录豆包
+    crate::doubao::require_login(&app, "翻译", "translation").await?;
+
+    // ===== 原百度云翻译（已停用，保留注释对照） =====
+    // let code = license_code(&app)?;
+    // let base = crate::license::api_base(&app);
+    // let url = format!("{}/translate/text", base.trim_end_matches('/'));
+    // let resp = client(120)?
+    //     .post(&url)
+    //     .json(&json!({ "code": code, "text": text, "from": "auto", "to": to }))
+    //     .send()
+    //     .await
+    //     .map_err(|e| http_error(&base, &url, &e))?;
+    // let status = resp.status();
+    // let body = resp.text().await.map_err(|e| e.to_string())?;
+    // serde_json::from_str(&body).map_err(|_| format!("{}（HTTP {}）", tr("服务器返回异常", "Bad server response"), status))
+
+    // ===== 豆包 CLI 翻译：独立空目录一次性调用，返回译文后由后端删除本次会话，不在桌面端留对话 =====
+    let lang = target_lang_name(&to);
+    let prompt = format!(
+        "请把下面【待翻译文本】翻译成{}。\n要求：只输出译文本身，不要输出解释、原文、引号或 Markdown 代码块；保持原文的段落与换行。\n\n【待翻译文本】\n{}",
+        lang, text
+    );
+    let app2 = app.clone();
+    let out = tauri::async_runtime::spawn_blocking(move || {
+        crate::doubao::run_translation_blocking(&app2, &prompt, Duration::from_secs(150))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let translated = out.trim().to_string();
+    if translated.is_empty() {
+        return Err(tr("没有拿到译文，请重试", "No translation returned, please retry").into());
+    }
+    Ok(json!({ "ok": true, "text": translated }))
 }
 
 /// 选文档（只给文档翻译支持的格式）
